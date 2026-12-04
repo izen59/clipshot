@@ -193,12 +193,18 @@ Unsloth EmbeddingGemma-2 Q8, llama-server b12994, 4 threads:
 
 ## OCR measured on this machine
 
-PP-OCRv6 small det+rec, 4 ORT threads, release build, 800×600 16-line fixture:
+PP-OCRv6 small det+rec, 4 ORT threads, release build:
 
-- first `ocr::recognize` (includes session/model load): **624 ms**
-- warm call: **491 ms**
-- det long side 800; rec width clamped to [320, 960].
-- `cargo run --release --no-default-features --example ocr_probe -- IMAGE` reproduces it.
+- 800×600 16-line fixture: first **625 ms** (model load), warm **498 ms**
+- 1280×800 full screen capture: **~750 ms**
+- 1232×668 window capture: **~470 ms**
+- det long side adapts: 800 for small regions, 1280 for ≥1200, 1600 for ≥2000
+- rec width clamped to [320, 960], confidence-filtered, single-glyph lines dropped
+- `cargo run --release --no-default-features --example ocr_probe -- IMAGE` reproduces the fixture.
+
+Confidence filtering matters for full-screen/window captures: without it the recognizer emits
+CJK-looking noise from tiny UI glyphs. The nested 1280×800 capture now yields 0 CJK characters
+while still containing the fixture text and `EADDRINUSE`.
 
 ## HiDPI and multi-monitor
 

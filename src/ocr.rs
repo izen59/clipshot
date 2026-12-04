@@ -9,7 +9,10 @@ use ort::value::Tensor;
 use crate::paths::Paths;
 
 /// Measured defaults for the target machine. See docs/PLATFORM.md.
-pub const DET_LONG_SIDE: f32 = 800.0;
+/// Small regions use 800; large windows/screens use more detector resolution.
+const DET_LONG_SIDE_SMALL: f32 = 800.0;
+const DET_LONG_SIDE_MEDIUM: f32 = 1280.0;
+const DET_LONG_SIDE_LARGE: f32 = 1600.0;
 pub const REC_HEIGHT: u32 = 48;
 pub const REC_MIN_WIDTH: u32 = 320;
 pub const REC_MAX_WIDTH: u32 = 960;
@@ -19,6 +22,9 @@ const DET_THRESHOLD: f32 = 0.2;
 const BOX_MEAN_THRESHOLD: f32 = 0.3;
 const UNCLIP_RATIO: f32 = 1.4;
 const MIN_COMPONENT_AREA: usize = 8;
+const MIN_BOX_WIDTH: u32 = 6;
+const MIN_BOX_HEIGHT: u32 = 6;
+const MIN_REC_CONFIDENCE: f32 = 0.5;
 const MAX_BOXES: usize = 128;
 
 static OCR: OnceLock<Mutex<Option<Ocr>>> = OnceLock::new();
@@ -203,6 +209,8 @@ impl Ocr {
 
         let mut text = String::new();
         let mut previous = 0usize;
+        let mut confidence_sum = 0.0f32;
+        let mut confidence_count = 0usize;
 
         for step in 0..steps {
             let row = &logits[step * classes..(step + 1) * classes];
@@ -221,16 +229,38 @@ impl Ocr {
                 } else {
                     text.push(' ');
                 }
+
+                // PaddleOCR exports can be softmax probabilities or raw logits.
+                // Use the row sum to tell them apart; only apply softmax to logits.
+                let row_sum: f32 = row.iter().sum();
+                let probability = if (row_sum - 1.0).abs() < 0.25 {
+                    best_score
+                } else {
+                    let exp_sum: f32 = row.iter().map(|score| (score - best_score).exp()).sum();
+                    if exp_sum.is_finite() && exp_sum > 0.0 {
+                        1.0 / exp_sum
+                    } else {
+                        0.0
+                    }
+                };
+                confidence_sum += probability;
+                confidence_count += 1;
             }
             previous = best;
         }
 
         let trimmed = text.trim().to_owned();
-        if trimmed.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(trimmed))
+        if trimmed.is_empty() || confidence_count == 0 {
+            return Ok(None);
         }
+        // Single glyphs are almost always UI chrome/icons, not useful text.
+        if trimmed.chars().filter(|ch| ch.is_alphanumeric()).count() < 2 {
+            return Ok(None);
+        }
+        if confidence_sum / (confidence_count as f32) < MIN_REC_CONFIDENCE {
+            return Ok(None);
+        }
+        Ok(Some(trimmed))
     }
 }
 
@@ -261,7 +291,14 @@ fn ensure_ort_dylib_path() {
 fn det_input(image: &RgbImage) -> (Vec<f32>, usize, usize, f32, f32) {
     let (width, height) = image.dimensions();
     let long_side = width.max(height).max(1) as f32;
-    let scale = (DET_LONG_SIDE / long_side).max(0.01);
+    let target = if long_side >= 2000.0 {
+        DET_LONG_SIDE_LARGE
+    } else if long_side >= 1200.0 {
+        DET_LONG_SIDE_MEDIUM
+    } else {
+        DET_LONG_SIDE_SMALL
+    };
+    let scale = (target / long_side).max(0.01);
     let resized_w = ((width as f32 * scale).round() as u32).div_ceil(32).max(1) * 32;
     let resized_h = ((height as f32 * scale).round() as u32).div_ceil(32).max(1) * 32;
 
@@ -396,7 +433,7 @@ fn find_boxes(
         let width = width.min(origin_w.saturating_sub(x));
         let height = height.min(origin_h.saturating_sub(y));
 
-        if width < 4 || height < 4 {
+        if width < MIN_BOX_WIDTH || height < MIN_BOX_HEIGHT {
             continue;
         }
 

@@ -77,7 +77,7 @@ impl AppHandle {
         self.runtime.spawn(async move {
             match crate::capture::capture(mode).await {
                 Ok(bytes) => {
-                    if let Err(error) = handle.ingest_capture(bytes).await {
+                    if let Err(error) = handle.ingest_capture(mode, bytes).await {
                         eprintln!("clipshot: capture ingest failed: {error}");
                     }
                 }
@@ -137,7 +137,10 @@ impl AppHandle {
         matched
     }
 
-    async fn ingest_capture(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+    async fn ingest_capture(&self, mode: CaptureMode, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let (width, height) = image::load_from_memory(&bytes)
+            .map(|image| (image.width(), image.height()))
+            .unwrap_or((0, 0));
         let thumb_bytes = bytes.clone();
         let thumbnail = tokio::task::spawn_blocking(move || make_thumbnail(&thumb_bytes))
             .await
@@ -175,7 +178,8 @@ impl AppHandle {
         }
 
         eprintln!(
-            "clipshot: stored capture {id} (new={is_new}, bytes={}, ocr={}, ocr_ms={ocr_ms})",
+            "clipshot: stored capture {id} (new={is_new}, mode={}, size={width}x{height}, bytes={}, ocr={}, ocr_ms={ocr_ms})",
+            mode.as_str(),
             bytes.len(),
             text.is_some()
         );

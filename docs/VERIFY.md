@@ -149,7 +149,12 @@ cargo build --release --features gui
 ```
 
 Expected: `PASS: nested capture/OCR harness`, a screen capture row and a window capture row,
-and `instr(text, "quick brown")` non-zero. The script prints its temp artifact directory.
+`instr(text, "quick brown")` non-zero, and no CJK UI-noise characters in the ASCII fixture
+capture. The script prints its temp artifact directory.
+
+Full-screen/window OCR uses a larger detector input than a small region and filters
+low-confidence/single-glyph lines. If a UI label is noisy, raise `MIN_REC_CONFIDENCE` or
+`MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the harness.
 
 Real-session checks:
 

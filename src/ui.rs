@@ -36,8 +36,15 @@ pub fn build(
         .hexpand(true)
         .build();
 
+    let pin = gtk::Button::with_label("Pin");
+    pin.set_tooltip_text(Some("Pin or unpin the selected item"));
+    let forget = gtk::Button::with_label("Forget");
+    forget.set_tooltip_text(Some("Delete the selected item"));
+
     let expand = gtk::ToggleButton::with_label("Expand");
     top.append(&search);
+    top.append(&pin);
+    top.append(&forget);
     top.append(&expand);
 
     let list = gtk::ListBox::new();
@@ -82,6 +89,40 @@ pub fn build(
             refresh(&db, &query, &list, &items, &status);
             if !query.trim().is_empty() {
                 handle.request_search(query, next);
+            }
+        });
+    }
+
+    {
+        let list = list.clone();
+        let items = items.clone();
+        let db = db.clone();
+        let search = search.clone();
+        let status = status.clone();
+        pin.connect_clicked(move |_| {
+            if let Some(item) = selected_item(&list, &items) {
+                if let Err(error) = db.set_pinned(item.id, !item.pinned) {
+                    eprintln!("clipshot: set_pinned failed: {error}");
+                    return;
+                }
+                refresh(&db, search.text().as_str(), &list, &items, &status);
+            }
+        });
+    }
+
+    {
+        let list = list.clone();
+        let items = items.clone();
+        let db = db.clone();
+        let search = search.clone();
+        let status = status.clone();
+        forget.connect_clicked(move |_| {
+            if let Some(item) = selected_item(&list, &items) {
+                if let Err(error) = db.forget(item.id) {
+                    eprintln!("clipshot: forget failed: {error}");
+                    return;
+                }
+                refresh(&db, search.text().as_str(), &list, &items, &status);
             }
         });
     }
@@ -276,6 +317,15 @@ fn refresh(
             items.borrow_mut().clear();
         }
     }
+}
+
+fn selected_item(list: &gtk::ListBox, items: &Rc<RefCell<Vec<Item>>>) -> Option<Item> {
+    let row = list.selected_row()?;
+    let index = row.index();
+    if index < 0 {
+        return None;
+    }
+    items.borrow().get(index as usize).cloned()
 }
 
 fn populate(
