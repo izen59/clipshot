@@ -14,7 +14,8 @@ DICT_SHA="b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
 EMBED_URL="https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf"
 EMBED_SHA="6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc"
 MMPROJ_URL="https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/bfcd298762/mmproj-embeddinggemma-2-Q8_0.gguf"
-# Pinned pre-2026-11-01 revision: the later upload reports n_embd=1024 and is rejected.
+# Text weights are Unsloth. Projector is pinned to official ggml-org bfcd298762:
+# Unsloth/main projectors report n_embd=1024 and are rejected against the 512-d text model.
 MMPROJ_SHA="c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f"
 
 VLM_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/VisionPsy2-850M-q5_k_m-imat.gguf"

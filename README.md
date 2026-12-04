@@ -86,10 +86,11 @@ Not committed. OCR + embedder are 341 MB:
 ./scripts/fetch-models.sh
 ```
 
-The image projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, 530 MiB) is pinned to HF revision
-`bfcd298762`. The later `main` upload reports `n_embd=1024` against the 512-d text GGUF and is
-rejected by llama.cpp. The pinned projector gives true image vectors; text queries retrieve
-screenshots cross-modally. Do not move the URL back to `main`.
+Text embeddings use the **Unsloth** Q8 weights. The image projector is a separate file pinned to
+ggml-org HF revision `bfcd298762`: Unsloth’s projector and the later official `main` upload both
+report `n_embd=1024` against the 512-d text GGUF and are rejected by llama.cpp. The pinned
+official projector works with the Unsloth text model and gives true image vectors; text queries
+retrieve screenshots cross-modally. Do not move the URL back to `main`.
 The VLM/table model is deferred (`./scripts/fetch-models.sh --vlm`). Models default to
 `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with `CLIPSHOT_MODEL_DIR`.
 

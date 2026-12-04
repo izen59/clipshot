@@ -22,6 +22,8 @@ Override with `CLIPSHOT_MODEL_DIR` or `scripts/fetch-models.sh --dir PATH`.
 
 Licenses: PP-OCRv6 and EmbeddingGemma-2 are Apache-2.0; VisionPsy2 is Apache-2.0.
 
-The `main` revision of the projector (uploaded 2026-11-01) reports `n_embd=1024` and is
-rejected by llama.cpp against the 512-d text GGUF. The pinned `bfcd298762` revision has the
-correct dimension and image embeddings work. Do not move this URL back to `main`.
+The text weights are from Unsloth. The projector is a separate file pinned to official ggml-org
+HF revision `bfcd298762`. Unsloth’s projector and the newer official `main` upload both report
+`n_embd=1024` against the 512-d text GGUF and are rejected by llama.cpp. The pinned official
+projector has the correct dimension and works with the Unsloth text model. Do not move this URL
+back to `main`.
