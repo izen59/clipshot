@@ -202,6 +202,10 @@ busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search \
 
 Expected: the `EADDRINUSE` item in the top 3 (after embeddings are backfilled/ingested).
 
+The nested harness performs this automatically: it captures a fixture containing `EADDRINUSE`,
+waits for vectors, then calls `Search("port already in use")` and requires `EADDRINUSE` in the
+result. A passing run means embeddings, server supervision and RRF are working end to end.
+
 Kill the child (`pkill -f llama-server`) and search again:
 
 - FTS results still work;

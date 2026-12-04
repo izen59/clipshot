@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 use clipshot::db::Db;
 use clipshot::dbus::{self, AppHandle};
+use clipshot::infer::Infer;
 use clipshot::paths::Paths;
 use clipshot::{infer, ocr};
 
@@ -33,26 +34,25 @@ fn main() -> Result<()> {
             print_help();
             Ok(())
         }
-        Args::Backfill => {
-            println!("embedding backfill lands in stage S4");
-            Ok(())
-        }
+        Args::Backfill => backfill(paths),
         Args::Run { hidden } => run(paths, hidden),
     }
 }
 
 fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     paths.ensure()?;
-    let db = Arc::new(Db::open(&paths.db_path)?);
     let config = clipshot::secrets::load_config(&paths.config_path)?;
     let filter = Arc::new(clipshot::secrets::SecretFilter::new(&config)?);
+    let db = Arc::new(Db::open(&paths.db_path)?);
+    let paths = Arc::new(paths);
+    let infer = Arc::new(Infer::new((*paths).clone()));
 
     let (tx, rx) = mpsc::unbounded_channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("creating tokio runtime")?;
-    let handle = AppHandle::new(tx, db, Arc::new(paths), filter, runtime.handle().clone());
+    let handle = AppHandle::new(tx, db, paths, filter, infer, runtime.handle().clone());
 
     let connection = runtime.block_on(dbus::serve(handle.clone()))?;
     runtime.spawn(async move {
@@ -136,6 +136,45 @@ fn print_help() {
            --help        Show this help",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn backfill(paths: Paths) -> Result<()> {
+    paths.ensure()?;
+    let db = Db::open(&paths.db_path)?;
+    let infer = Infer::new(paths);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("creating tokio runtime")?;
+
+    runtime.block_on(async {
+        let mut total = 0usize;
+        loop {
+            let pending = db.items_without_vectors(32)?;
+            if pending.is_empty() {
+                break;
+            }
+
+            for (id, text) in pending {
+                match infer.embed_document(&text).await {
+                    Ok(vector) => {
+                        db.set_vector(id, &vector)?;
+                        total += 1;
+                        if total % 25 == 0 {
+                            println!("embedded {total} item(s)…");
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("clipshot: backfill stopped at item {id}: {error}");
+                        return Err(error);
+                    }
+                }
+            }
+        }
+
+        println!("backfill complete: {total} item(s)");
+        Ok(())
+    })
 }
 
 fn doctor(paths: &Paths) -> Result<()> {

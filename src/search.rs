@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+use crate::db::{Db, Item};
+use crate::infer::Infer;
+
 /// Convert arbitrary user input into a safe FTS5 query.
 ///
 /// Each whitespace-separated token is quoted and given a prefix wildcard, which
@@ -32,6 +35,56 @@ pub fn rrf(fts: &[i64], vectors: &[i64], k: f64) -> Vec<(i64, f64)> {
     let mut fused: Vec<(i64, f64)> = scores.into_iter().collect();
     fused.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     fused
+}
+
+/// Hybrid FTS + embedding search. If the embedder is unavailable, returns the
+/// FTS ranking. Empty queries return recency order.
+pub async fn hybrid(
+    db: &Db,
+    infer: &Infer,
+    query: &str,
+    limit: u32,
+) -> anyhow::Result<Vec<(Item, f64)>> {
+    if query.trim().is_empty() {
+        return Ok(db
+            .recent(limit)?
+            .into_iter()
+            .map(|item| (item, 0.0))
+            .collect());
+    }
+
+    let fts_items = db.search_fts(query, 50)?;
+    let fts_ids: Vec<i64> = fts_items.iter().map(|item| item.id).collect();
+
+    let vector_ids: Vec<i64> = match infer.embed_query(query).await {
+        Ok(vector) => db
+            .vector_search(&vector, 50)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+        Err(error) => {
+            // Semantic search must never take down keyword search.
+            eprintln!("clipshot: semantic search unavailable: {error}");
+            Vec::new()
+        }
+    };
+
+    let fused = rrf(&fts_ids, &vector_ids, 60.0);
+    let scores: HashMap<i64, f64> = fused.iter().copied().collect();
+    let ids: Vec<i64> = fused
+        .into_iter()
+        .take(limit as usize)
+        .map(|(id, _)| id)
+        .collect();
+
+    Ok(db
+        .items_by_ids(&ids)?
+        .into_iter()
+        .map(|item| {
+            let score = scores.get(&item.id).copied().unwrap_or(0.0);
+            (item, score)
+        })
+        .collect())
 }
 
 #[cfg(test)]

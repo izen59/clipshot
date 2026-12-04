@@ -1,8 +1,23 @@
-use std::env;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
 
 use crate::paths::Paths;
+
+const EMBED_DIM: usize = 256;
+
+pub fn document_input(text: &str) -> String {
+    format!("title: none | text: {text}")
+}
+
+pub fn query_input(text: &str) -> String {
+    format!("task: search result | query: {text}")
+}
 
 #[derive(Debug, Clone)]
 pub struct LlamaStatus {
@@ -12,7 +27,7 @@ pub struct LlamaStatus {
 }
 
 pub fn find_llama_server(paths: &Paths) -> Option<PathBuf> {
-    if let Some(explicit) = env::var_os("CLIPSHOT_LLAMA_SERVER").map(PathBuf::from) {
+    if let Some(explicit) = std::env::var_os("CLIPSHOT_LLAMA_SERVER").map(PathBuf::from) {
         if is_executable(&explicit) {
             return Some(explicit);
         }
@@ -27,8 +42,8 @@ pub fn find_llama_server(paths: &Paths) -> Option<PathBuf> {
         }
     }
 
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
         .map(|dir| dir.join("llama-server"))
         .find(|candidate| is_executable(candidate))
 }
@@ -45,8 +60,192 @@ pub fn status(paths: &Paths) -> LlamaStatus {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
+}
+
+pub struct Infer {
+    paths: Paths,
+    client: reqwest::Client,
+    server: Mutex<Option<Server>>,
+}
+
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Infer {
+    pub fn new(paths: Paths) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
+        Self {
+            paths,
+            client,
+            server: Mutex::new(None),
+        }
+    }
+
+    pub async fn embed_document(&self, text: &str) -> Result<Vec<f32>> {
+        self.embed_with_prefix(&document_input(text)).await
+    }
+
+    pub async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        self.embed_with_prefix(&query_input(text)).await
+    }
+
+    async fn embed_with_prefix(&self, input: &str) -> Result<Vec<f32>> {
+        let port = self.ensure_server().await?;
+        let response = self
+            .client
+            .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
+            .json(&serde_json::json!({
+                "model": "embeddinggemma-2",
+                "input": input,
+            }))
+            .send()
+            .await
+            .context("calling llama-server /v1/embeddings")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            bail!("embedding request failed ({status}): {body}");
+        }
+
+        let body: serde_json::Value = response.json().await?;
+        let values = body["data"][0]["embedding"]
+            .as_array()
+            .context("embedding response missing data[0].embedding")?;
+
+        let mut vector: Vec<f32> = values
+            .iter()
+            .map(|value| value.as_f64().unwrap_or(0.0) as f32)
+            .collect();
+
+        if vector.len() < EMBED_DIM {
+            bail!("embedding dimension {} is below {EMBED_DIM}", vector.len());
+        }
+        vector.truncate(EMBED_DIM);
+        normalize(&mut vector)?;
+        Ok(vector)
+    }
+
+    async fn ensure_server(&self) -> Result<u16> {
+        let mut guard = self.server.lock().await;
+
+        if let Some(server) = guard.as_mut() {
+            if server.child.try_wait()?.is_none() {
+                return Ok(server.port);
+            }
+            // The child died; drop it and start a fresh one below.
+            *guard = None;
+        }
+
+        let server = Server::start(&self.paths).await?;
+        let port = server.port;
+        *guard = Some(server);
+        Ok(port)
+    }
+}
+
+impl Server {
+    async fn start(paths: &Paths) -> Result<Self> {
+        let binary = find_llama_server(paths)
+            .context("llama-server not found; run scripts/fetch-llama.sh")?;
+        let model = paths.embedder();
+        if !model.is_file() {
+            bail!("embedder model missing: {}", model.display());
+        }
+
+        let port = free_port()?;
+        let log = std::fs::File::create(paths.data_dir.join("llama-embed.log"))
+            .context("creating llama-server log")?;
+        let log_err = log.try_clone()?;
+
+        let mut child = Command::new(&binary)
+            .arg("-m")
+            .arg(&model)
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--embeddings",
+                "--pooling",
+                "mean",
+                "--ctx-size",
+                "2048",
+                "--threads",
+                "4",
+                "--no-webui",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err))
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("spawning {}", binary.display()))?;
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()?;
+        let health = format!("http://127.0.0.1:{port}/health");
+
+        for _ in 0..100 {
+            if let Some(status) = child.try_wait()? {
+                bail!("llama-server exited during startup ({status})");
+            }
+            if let Ok(response) = client.get(&health).send().await {
+                if response.status().is_success() {
+                    return Ok(Self { child, port });
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let _ = child.start_kill();
+        bail!("llama-server did not become healthy in 10 seconds");
+    }
+}
+
+fn free_port() -> Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn normalize(vector: &mut [f32]) -> Result<()> {
+    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= f32::EPSILON {
+        bail!("embedding vector has invalid norm");
+    }
+    for value in vector.iter_mut() {
+        *value /= norm;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_and_normalizes() {
+        let mut vector = vec![3.0f32; 300];
+        vector.truncate(256);
+        normalize(&mut vector).unwrap();
+        let norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn prefixes_are_stable() {
+        assert_eq!(document_input("x"), "title: none | text: x");
+        assert_eq!(query_input("x"), "task: search result | query: x");
+    }
 }

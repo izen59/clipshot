@@ -53,7 +53,8 @@ src/paths.rs      XDG/model/llama path resolution
 src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode
 src/infer.rs      llama-server discovery/status (embeddings in S4)
 src/capture.rs    CaptureMode and extension capture proxy
-examples/ocr_probe.rs  dev-only OCR timing/accuracy probe
+examples/ocr_probe.rs    dev-only OCR timing/accuracy probe
+examples/embed_probe.rs  dev-only llama-server/vector probe
 extension/        GJS shell extension, settings schema, stylesheet
 scripts/          fetch-models, fetch-llama, install
 packaging/        clipshot.service
@@ -101,7 +102,7 @@ One logout/login is still required for the real session to load changed extensio
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
 | S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | implemented; paste matrix pending |
 | S3 | capture modes + PP-OCRv6 + clipboard text | implemented; nested harness passes; real-session check pending |
-| S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | pending |
+| S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | implemented; nested semantic check passes |
 | S5 | deferred VLM/table action | out of v1 |
 
 Definition of done for every stage:

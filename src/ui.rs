@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -64,14 +64,25 @@ pub fn build(
     window.set_content(Some(&root));
 
     let items: Rc<RefCell<Vec<Item>>> = Rc::new(RefCell::new(Vec::new()));
+    let generation = Rc::new(Cell::new(0u64));
 
     {
         let db = db.clone();
         let list = list.clone();
         let status = status.clone();
         let items = items.clone();
+        let handle = handle.clone();
+        let generation = generation.clone();
         search.connect_search_changed(move |entry| {
-            refresh(&db, entry.text().as_str(), &list, &items, &status);
+            let query = entry.text().to_string();
+            let next = generation.get().wrapping_add(1);
+            generation.set(next);
+
+            // Show FTS results immediately; semantic fusion replaces them when ready.
+            refresh(&db, &query, &list, &items, &status);
+            if !query.trim().is_empty() {
+                handle.request_search(query, next);
+            }
         });
     }
 
@@ -146,6 +157,7 @@ pub fn build(
     let status_for_commands = status.clone();
     let items_for_commands = items.clone();
     let db_for_commands = db.clone();
+    let generation_for_commands = generation.clone();
 
     glib::MainContext::default().spawn_local(async move {
         while let Some(command) = receiver.recv().await {
@@ -154,6 +166,7 @@ pub fn build(
                     if let Some(query) = query {
                         search_for_commands.set_text(&query);
                     } else {
+                        generation_for_commands.set(generation_for_commands.get().wrapping_add(1));
                         refresh(
                             &db_for_commands,
                             search_for_commands.text().as_str(),
@@ -205,6 +218,7 @@ pub fn build(
                     );
                 }
                 UiCommand::Refresh => {
+                    generation_for_commands.set(generation_for_commands.get().wrapping_add(1));
                     refresh(
                         &db_for_commands,
                         search_for_commands.text().as_str(),
@@ -212,6 +226,19 @@ pub fn build(
                         &items_for_commands,
                         &status_for_commands,
                     );
+                }
+                UiCommand::SearchResults {
+                    generation: result_generation,
+                    items: found,
+                } => {
+                    if result_generation == generation_for_commands.get() {
+                        populate(
+                            found,
+                            &list_for_commands,
+                            &items_for_commands,
+                            &status_for_commands,
+                        );
+                    }
                 }
                 UiCommand::Quit => {
                     app.quit();
@@ -241,36 +268,43 @@ fn refresh(
         db.search_fts(query, 50)
     };
 
-    while let Some(child) = list.first_child() {
-        list.remove(&child);
-    }
-
     match result {
-        Ok(found) => {
-            *items.borrow_mut() = found.clone();
-
-            if found.is_empty() {
-                let empty = gtk::ListBoxRow::new();
-                empty.set_activatable(false);
-                let label = gtk::Label::new(Some("No clipboard history yet"));
-                label.set_margin_top(24);
-                label.set_margin_bottom(24);
-                empty.set_child(Some(&label));
-                list.append(&empty);
-            } else {
-                for item in &found {
-                    list.append(&row_for(item));
-                }
-            }
-
-            status.set_text(&format!("{} item(s)", found.len()));
-        }
+        Ok(found) => populate(found, list, items, status),
         Err(error) => {
             eprintln!("clipshot: search failed: {error}");
             status.set_text("Database error");
             items.borrow_mut().clear();
         }
     }
+}
+
+fn populate(
+    found: Vec<Item>,
+    list: &gtk::ListBox,
+    items: &Rc<RefCell<Vec<Item>>>,
+    status: &gtk::Label,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+
+    *items.borrow_mut() = found.clone();
+
+    if found.is_empty() {
+        let empty = gtk::ListBoxRow::new();
+        empty.set_activatable(false);
+        let label = gtk::Label::new(Some("No clipboard history yet"));
+        label.set_margin_top(24);
+        label.set_margin_bottom(24);
+        empty.set_child(Some(&label));
+        list.append(&empty);
+    } else {
+        for item in &found {
+            list.append(&row_for(item));
+        }
+    }
+
+    status.set_text(&format!("{} item(s)", found.len()));
 }
 
 fn row_for(item: &Item) -> gtk::ListBoxRow {

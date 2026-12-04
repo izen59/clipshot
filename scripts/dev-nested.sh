@@ -82,8 +82,11 @@ gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell
     --method org.clipshot.Shell.Debug | tee "$TMP/debug.txt"
 
 echo "start app (temp data/config, real models)"
+LLAMA_SERVER="${CLIPSHOT_LLAMA_SERVER:-$HOME/.local/share/clipshot/bin/llama-server}"
+
 XDG_DATA_HOME="$DATA" XDG_CONFIG_HOME="$CONFIG" \
     CLIPSHOT_MODEL_DIR="$MODELS" ORT_DYLIB_PATH="$ORT_LIB" \
+    CLIPSHOT_LLAMA_SERVER="$LLAMA_SERVER" \
     "$BIN" --hidden > "$TMP/app.log" 2>&1 &
 APP_PID=$!
 
@@ -115,8 +118,20 @@ for _ in $(seq 1 40); do
     sleep 0.5
 done
 
+echo "--- wait for embeddings"
+for _ in $(seq 1 60); do
+    vectors="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from vectors;' 2>/dev/null || echo 0)"
+    [ "$vectors" -ge 1 ] && break
+    sleep 0.5
+done
+
+echo "--- semantic search"
+SEARCH="$(busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su 'port already in use' 10)"
+echo "$SEARCH"
+echo "$SEARCH" | grep -q EADDRINUSE || fail "semantic search did not return EADDRINUSE"
+
 echo "--- app log"
-tail -25 "$TMP/app.log"
+grep 'clipshot:' "$TMP/app.log" | tail -25 || true
 
 echo "--- shell capture lines"
 grep -i 'clipshot: capture' "$TMP/shell.log" | tail -10 || true

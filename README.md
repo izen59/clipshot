@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: S0–S3 implemented.** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, and PP-OCRv6 OCR are in place. Screen/window capture and OCR pass the nested harness; paste across the four-app M2 matrix and real-session region capture still need verification. Semantic search (S4) is next. See `docs/VERIFY.md`.
+> **Status: S0–S4 implemented.** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, PP-OCRv6 OCR, EmbeddingGemma-2 + llama-server supervision, and hybrid FTS/vector search are in place. Screen/window capture, OCR and semantic search pass the nested harness; paste across the four-app M2 matrix and real-session region capture still need manual verification. The VLM table action is post-v1. See `docs/VERIFY.md`.
 
 ## Why both a Rust app and an extension?
 

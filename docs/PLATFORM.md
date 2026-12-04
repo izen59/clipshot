@@ -179,6 +179,16 @@ GCH uses Shift+Insert keycodes (42/110); Pano uses Ctrl+V keyvals. Both must be 
 - `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
   (OCR text is embedded, mmproj skipped).
 
+## Embedder measured on this machine
+
+Unsloth EmbeddingGemma-2 Q8, llama-server b12994, 4 threads:
+
+- first `embed_document` (includes server start + 310 MB model load): **1.05 s**
+- warm query embed: **19 ms**
+- output 768-d, truncated to 256 and L2-normalized; norms 1.000000
+- doc/query cosine on the `EADDRINUSE` / “port already in use” pair: **0.807**
+- `cargo run --release --no-default-features --example embed_probe` reproduces it.
+
 ## OCR measured on this machine
 
 PP-OCRv6 small det+rec, 4 ORT threads, release build, 800×600 16-line fixture:

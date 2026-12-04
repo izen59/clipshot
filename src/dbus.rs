@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::capture::CaptureMode;
-use crate::db::Db;
+use crate::db::{Db, Item};
+use crate::infer::Infer;
 use crate::paths::Paths;
 use crate::secrets::SecretFilter;
 
@@ -17,6 +18,7 @@ pub enum UiCommand {
     SetPinned(String, bool),
     Forget(String),
     Refresh,
+    SearchResults { generation: u64, items: Vec<Item> },
     Quit,
 }
 
@@ -26,6 +28,7 @@ pub struct AppHandle {
     db: Arc<Db>,
     paths: Arc<Paths>,
     filter: Arc<SecretFilter>,
+    infer: Arc<Infer>,
     runtime: tokio::runtime::Handle,
     paused: Arc<AtomicBool>,
     last_written: Arc<Mutex<Option<(String, Instant)>>>,
@@ -37,6 +40,7 @@ impl AppHandle {
         db: Arc<Db>,
         paths: Arc<Paths>,
         filter: Arc<SecretFilter>,
+        infer: Arc<Infer>,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
@@ -44,6 +48,7 @@ impl AppHandle {
             db,
             paths,
             filter,
+            infer,
             runtime,
             paused: Arc::new(AtomicBool::new(false)),
             last_written: Arc::new(Mutex::new(None)),
@@ -175,6 +180,10 @@ impl AppHandle {
             text.is_some()
         );
 
+        if let Some(text) = text {
+            self.embed_item(id, text);
+        }
+
         self.send(UiCommand::Refresh);
         Ok(())
     }
@@ -192,17 +201,55 @@ impl AppHandle {
         Ok(())
     }
 
-    pub fn search(&self, query: &str, limit: u32) -> anyhow::Result<Vec<(String, String, f64)>> {
-        let items = if query.trim().is_empty() {
-            self.db.recent(limit)?
-        } else {
-            self.db.search_fts(query, limit)?
-        };
-
-        Ok(items
+    pub async fn search(
+        &self,
+        query: &str,
+        limit: u32,
+    ) -> anyhow::Result<Vec<(String, String, f64)>> {
+        let results = crate::search::hybrid(&self.db, &self.infer, query, limit).await?;
+        Ok(results
             .into_iter()
-            .map(|item| (item.id.to_string(), item.text.unwrap_or_default(), 0.0))
+            .map(|(item, score)| (item.id.to_string(), item.text.unwrap_or_default(), score))
             .collect())
+    }
+
+    /// Used by the GTK search entry: run semantic search off the main thread and
+    /// post the results back with a generation tag so stale answers are ignored.
+    pub fn request_search(&self, query: String, generation: u64) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            match handle.search_items(&query, 50).await {
+                Ok(items) => {
+                    let _ = handle
+                        .tx
+                        .send(UiCommand::SearchResults { generation, items });
+                }
+                Err(error) => eprintln!("clipshot: search failed: {error}"),
+            }
+        });
+    }
+
+    async fn search_items(&self, query: &str, limit: u32) -> anyhow::Result<Vec<Item>> {
+        Ok(crate::search::hybrid(&self.db, &self.infer, query, limit)
+            .await?
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect())
+    }
+
+    fn embed_item(&self, id: i64, text: String) {
+        let db = self.db.clone();
+        let infer = self.infer.clone();
+        self.runtime.spawn(async move {
+            match infer.embed_document(&text).await {
+                Ok(vector) => {
+                    if let Err(error) = db.set_vector(id, &vector) {
+                        eprintln!("clipshot: storing vector for item {id} failed: {error}");
+                    }
+                }
+                Err(error) => eprintln!("clipshot: embedding item {id} unavailable: {error}"),
+            }
+        });
     }
 
     pub fn db(&self) -> &Arc<Db> {
@@ -288,6 +335,7 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         "clipshot: stored text item {id} (new={is_new}, bytes={})",
         text.len()
     );
+    handle.embed_item(id, text);
     Ok(())
 }
 
@@ -363,6 +411,7 @@ impl AppInterface {
     ) -> zbus::fdo::Result<Vec<(String, String, f64)>> {
         self.handle
             .search(&query, limit.clamp(1, 500))
+            .await
             .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
     }
 

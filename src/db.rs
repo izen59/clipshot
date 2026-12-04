@@ -235,6 +235,75 @@ impl Db {
         )?;
         Ok(())
     }
+
+    /// Brute-force cosine ranking over stored vectors. Vectors are written
+    /// normalized, so the dot product is the cosine. Streams rows; never loads
+    /// the whole table into memory.
+    pub fn vector_search(&self, query: &[f32], limit: u32) -> Result<Vec<(i64, f32)>> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare("SELECT item_id, vec FROM vectors")?;
+        let rows = stmt.query_map([], |row| {
+            let id: i64 = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
+            Ok((id, bytes))
+        })?;
+
+        let mut scored = Vec::new();
+        for row in rows {
+            let (id, bytes) = row?;
+            if bytes.len() != query.len() * 4 {
+                continue;
+            }
+            let mut score = 0.0f32;
+            for (chunk, value) in bytes.chunks_exact(4).zip(query) {
+                let stored = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                score += stored * value;
+            }
+            scored.push((id, score));
+        }
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(limit as usize);
+        Ok(scored)
+    }
+
+    pub fn items_by_ids(&self, ids: &[i64]) -> Result<Vec<Item>> {
+        let conn = self.connection()?;
+        let mut stmt =
+            conn.prepare("SELECT id, ts, source_app, kind, text, pinned FROM items WHERE id = ?1")?;
+        let mut items = Vec::with_capacity(ids.len());
+
+        for id in ids {
+            if let Some(item) = stmt.query_row(params![id], row_to_item).optional()? {
+                items.push(item);
+            }
+        }
+
+        Ok(items)
+    }
+
+    pub fn items_without_vectors(&self, limit: u32) -> Result<Vec<(i64, String)>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT i.id, i.text
+             FROM items i
+             LEFT JOIN vectors v ON v.item_id = i.id
+             WHERE v.item_id IS NULL
+               AND i.text IS NOT NULL
+               AND length(i.text) > 0
+             ORDER BY i.ts ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
 }
 
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
@@ -345,6 +414,31 @@ mod tests {
         assert!(!new2);
         assert_eq!(id1, id2);
         assert_eq!(db.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn vector_search_orders_by_cosine() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, _) = db.insert_text("alpha", None).unwrap();
+        let (b, _) = db.insert_text("beta", None).unwrap();
+        db.set_vector(a, &[1.0, 0.0]).unwrap();
+        db.set_vector(b, &[0.0, 1.0]).unwrap();
+
+        let hits = db.vector_search(&[1.0, 0.0], 10).unwrap();
+        assert_eq!(hits[0].0, a);
+        assert!((hits[0].1 - 1.0).abs() < 1e-6);
+        assert_eq!(db.items_by_ids(&[b, a]).unwrap()[0].id, b);
+    }
+
+    #[test]
+    fn backfill_candidates_skip_embedded_items() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, _) = db.insert_text("alpha", None).unwrap();
+        let (b, _) = db.insert_text("beta", None).unwrap();
+        db.set_vector(a, &[1.0, 0.0]).unwrap();
+        let pending = db.items_without_vectors(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, b);
     }
 
     #[test]
