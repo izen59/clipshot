@@ -74,10 +74,10 @@ They are independent models. V1 should stay small.
 **Decision:** Ship EmbeddingGemma-2 Q8 (310 MB) + llama-server in v1. Defer VisionPsy2 850M
 q5_k_m-imat + mmproj (692 MB) and the table action to S5.
 
-**Image vectors:** the 2026-11-01 `main` mmproj reports `n_embd=1024` and is rejected against
-the 512-d text GGUF. HF revision `bfcd298762` has the correct projector and image embeddings
-work (verified red/blue image cosine 0.891, cross-modal 0.605). Pin that revision; fall back to
-OCR text only if the projector is absent.
+**Image vectors:** use Unsloth's projector (`gemma4v`, projection_dim 512, SHA `90e7b0…`) with
+the Unsloth text Q8. The current official `ggml-org` `main` projector is a mis-uploaded
+`qwen3vl_merger` (1024, no audio) and is rejected. Verified red/blue image cosine 0.891,
+cross-modal 0.605. Fall back to OCR text only if the projector is absent.
 
 **Consequences:** v1 is complete for the brief's semantic search. The model footprint is
 341 MB, not 1 GB. The VLM never touches the OCR path.

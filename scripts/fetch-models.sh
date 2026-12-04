@@ -13,10 +13,10 @@ DICT_SHA="b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
 
 EMBED_URL="https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf"
 EMBED_SHA="6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc"
-MMPROJ_URL="https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/bfcd298762/mmproj-embeddinggemma-2-Q8_0.gguf"
-# Text weights are Unsloth. Projector is pinned to official ggml-org bfcd298762:
-# Unsloth/main projectors report n_embd=1024 and are rejected against the 512-d text model.
-MMPROJ_SHA="c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f"
+MMPROJ_URL="https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/mmproj-Q8_0.gguf"
+# Both text and projector are Unsloth. The current official ggml-org "main" projector is a
+# qwen3vl_merger upload (projection_dim 1024) and does not belong to this model.
+MMPROJ_SHA="90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460"
 
 VLM_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/VisionPsy2-850M-q5_k_m-imat.gguf"
 VLM_SHA="daf295e7eddfa602a4347d0bd37ea15db8ad31b92db1201545dde3701a9b0d32"

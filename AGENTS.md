@@ -165,10 +165,11 @@ Never move large images through JSON; D-Bus `ay` is fine.
   with `Failed to launch devkit`; the headless harness is the supported dev loop here.
 - `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
   `load-dynamic`, `api-23` to use the installed 1.23.
-- EmbeddingGemma-2's `main` mmproj was re-uploaded 2026-11-01 with `n_embd=1024` and is
-  rejected against the 512-d text GGUF. Pin `bfcd298762` (`c4a8a5…`) in `scripts/fetch-models.sh`;
-  that revision gives working image vectors. Do not switch the URL back to `main`. If the
-  projector is missing, `embed_image` falls back to OCR text.
+- Use the **Unsloth** `mmproj-Q8_0.gguf` (`gemma4v`, projection_dim 512) with the Unsloth text
+  Q8. The current official `ggml-org/embeddinggemma-2-GGUF` `main` projector is a mis-uploaded
+  `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official
+  revision `bfcd298762` also works, but do not switch to the official `main`. If the projector
+  is missing, `embed_image` falls back to OCR text.
 - OCR rec width matters: 320 px on a wide line fails; clamp aspect-preserving width to
   [320, 960] (see `src/ocr.rs`).
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.

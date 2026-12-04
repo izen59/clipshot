@@ -181,27 +181,27 @@ test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses k
 - `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
   (OCR text is embedded, mmproj skipped).
 
-## Image embeddings require a pinned mmproj
+## Image embeddings
 
-The `main` revision of `mmproj-embeddinggemma-2-Q8_0.gguf` was re-uploaded 2026-11-01 and now
-reports `n_embd = 1024`; the text GGUFs report `512`, so llama.cpp rejects it:
+Use the **Unsloth** pair for both components:
 
-```
-mtmd_init_from_file: error: mismatch between text model (n_embd = 512) and mmproj (n_embd = 1024)
-```
+- `embeddinggemma-2-Q8_0.gguf` (text, `gemma-embedding2`, embedding_length 512, out 768)
+- `mmproj-Q8_0.gguf` (`gemma4v`, projection_dim 512, audio projection 512)
 
-The earlier HF revision **`bfcd298762`** (SHA `c4a8a526…`, 554,821,024 bytes) has the correct
-projector and loads on llama.cpp b12994 with the Unsloth text Q8. Verified on solid red/blue
-64×64 PNGs:
+The current `ggml-org/embeddinggemma-2-GGUF` `main` projector is **not** the right file: GGUF
+metadata says `clip.projector_type = qwen3vl_merger`, `projection_dim = 1024`, and it has no
+audio encoder. llama.cpp rejects it against the 512-d text GGUF. The older official revision
+`bfcd298762` is correct too, but Unsloth is the consistent source.
+
+Verified with the Unsloth pair on llama.cpp b12994, solid red/blue 64×64 PNGs:
 
 - cos(red image, blue image) = **0.891**
 - cos(red image, text "port already in use") = **0.604**
-- output 768-d, truncated to 256 + L2; image embed first call ~3.2 s (vision encoder load),
-  then sub-second.
+- output 768-d, truncated to 256 + L2; first image embed ~3.2 s (vision encoder load), then
+  sub-second.
 
-`scripts/fetch-models.sh` pins the URL to that revision. Do **not** change it back to `main`.
-The llama-server command uses `--mmproj` plus `--ctx-size/--batch-size/--ubatch-size 4096`;
-without the projector, image input returns `500 image input is not supported` and screenshot
+The llama-server command uses `--mmproj` with `--ctx-size/--batch-size/--ubatch-size 4096`.
+Without the projector, image input returns `500 image input is not supported` and screenshot
 rows fall back to OCR-text vectors.
 
 ## Screenshot vs OCR
