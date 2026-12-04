@@ -46,8 +46,8 @@ secrets.
 - Screenshot actions save the full PNG to `$XDG_PICTURES_DIR/clipshot` (file `0600`), because
   the owner explicitly asked for local screenshots. OCR-only actions never save an image.
 - The portal fallback's temporary file is deleted after reading.
-- Vectors: 256 little-endian f32 values per item (S4). Screenshot vectors currently fall back
-  to OCR text because the published EmbeddingGemma-2 mmproj is incompatible with llama.cpp.
+- Vectors: 256 little-endian f32 values per item (S4). Screenshot vectors are image embeddings
+  from the pinned EmbeddingGemma-2 projector; OCR text is the fallback if the projector is absent.
 
 ## At rest
 

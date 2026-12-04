@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** Clipboard text history, screenshot and OCR capture as separate actions, a one-window searchable UI with thumbnails/preview, PP-OCRv6, EmbeddingGemma-2 text vectors, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. Screenshots save to `~/Pictures/clipshot`, copy the image to the clipboard, and get an image history row with OCR text. Image embeddings are currently blocked by an upstream llama.cpp/projector mismatch; screenshots fall back to OCR-text vectors. The nested harness verifies all of this. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
+> **Status: v1 feature-complete.** Clipboard text history, screenshot and OCR capture as separate actions, a one-window searchable UI with thumbnails/preview, PP-OCRv6, EmbeddingGemma-2 text vectors, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. Screenshots save to `~/Pictures/clipshot`, copy the image to the clipboard, and get an image history row with thumbnail, path and OCR text; their image vectors come from EmbeddingGemma-2 via a pinned projector revision. The nested harness verifies all of this. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -86,9 +86,10 @@ Not committed. OCR + embedder are 341 MB:
 ./scripts/fetch-models.sh
 ```
 
-The image projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, 554 MB) is downloaded but currently
-unused: llama.cpp b12994 rejects it (`n_embd 1024` vs text `512`), and Unsloth's guide notes
-that llama.cpp covers text embeddings only. Image rows therefore embed OCR text as a fallback.
+The image projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, 530 MiB) is pinned to HF revision
+`bfcd298762`. The later `main` upload reports `n_embd=1024` against the 512-d text GGUF and is
+rejected by llama.cpp. The pinned projector gives true image vectors; text queries retrieve
+screenshots cross-modally. Do not move the URL back to `main`.
 The VLM/table model is deferred (`./scripts/fetch-models.sh --vlm`). Models default to
 `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with `CLIPSHOT_MODEL_DIR`.
 

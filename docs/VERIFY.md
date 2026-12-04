@@ -223,9 +223,9 @@ The nested harness performs this automatically: it captures a fixture containing
 waits for vectors, then calls `Search("port already in use")` and requires `EADDRINUSE` in the
 result. A passing run means embeddings, server supervision and RRF are working end to end.
 
-Screenshot rows first attempt an image vector. The published mmproj is incompatible with
-llama.cpp b12994, so expect `image embedding unavailable ... using OCR text` and an OCR-text
-vector fallback. That is the current expected behaviour, not a failure.
+Screenshot rows embed the image through the pinned mmproj revision. Expect no
+`image embedding unavailable` line; the semantic query above should be able to retrieve a
+screenshot from visual content. If the projector is missing, the OCR-text fallback is expected.
 
 Kill the child (`pkill -f llama-server`) and search again:
 

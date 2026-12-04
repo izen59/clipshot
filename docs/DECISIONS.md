@@ -74,10 +74,10 @@ They are independent models. V1 should stay small.
 **Decision:** Ship EmbeddingGemma-2 Q8 (310 MB) + llama-server in v1. Defer VisionPsy2 850M
 q5_k_m-imat + mmproj (692 MB) and the table action to S5.
 
-**Image vectors:** the published EmbeddingGemma-2 mmproj reports `n_embd=1024` while the text
-GGUF reports `512`; llama.cpp b12994 rejects the combination and returns "image input is not
-supported". Screenshot rows therefore fall back to OCR-text vectors. Do not re-enable
-`--mmproj` until a matching projector/runtime is verified.
+**Image vectors:** the 2026-11-01 `main` mmproj reports `n_embd=1024` and is rejected against
+the 512-d text GGUF. HF revision `bfcd298762` has the correct projector and image embeddings
+work (verified red/blue image cosine 0.891, cross-modal 0.605). Pin that revision; fall back to
+OCR text only if the projector is absent.
 
 **Consequences:** v1 is complete for the brief's semantic search. The model footprint is
 341 MB, not 1 GB. The VLM never touches the OCR path.
@@ -176,5 +176,5 @@ the extracted text and creates a text-only item without saving an image.
 
 **Consequences:** The original screenshot lives on disk (0600) and its path in SQLite; the
 database never holds the full image. The history window renders thumbnails and opens a
-full-image preview from the saved path. Image embedding is attempted first, then OCR text is
-used as the vector fallback until the mmproj incompatibility is resolved.
+full-image preview from the saved path. Image embedding is attempted first through the pinned projector; OCR text is
+used only as the fail-soft fallback.

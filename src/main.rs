@@ -250,13 +250,18 @@ fn doctor(paths: &Paths) -> Result<()> {
 
     let llama = infer::status(paths);
     println!(
-        "llama-server: {} (embedder: {})",
+        "llama-server: {} (embedder: {}, image projector: {})",
         llama
             .binary
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "missing".into()),
-        llama.embedder.display()
+        llama.embedder.display(),
+        if llama.image_ready {
+            llama.mmproj.display().to_string()
+        } else {
+            "missing".into()
+        }
     );
 
     let extension = extension_dir().join("metadata.json");

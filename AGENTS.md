@@ -105,7 +105,7 @@ One logout/login is still required for the real session to load changed extensio
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
 | S2 | one-window UI, FTS search, paste, pin/forget, thumbnails/preview | implemented; Shift+Insert injection verified; four-app matrix pending |
 | S3 | screenshot/OCR split, local save, image clipboard, PP-OCRv6 | implemented; nested harness passes; real-session region check pending |
-| S4 | EmbeddingGemma-2 text vectors + llama-server + RRF + backfill | implemented; image vectors blocked upstream, OCR-text fallback |
+| S4 | EmbeddingGemma-2 text + image vectors + llama-server + RRF + backfill | implemented; image vectors work with pinned mmproj |
 | S5 | deferred VLM/table action | out of v1 |
 
 Definition of done for every stage:
@@ -165,10 +165,10 @@ Never move large images through JSON; D-Bus `ay` is fine.
   with `Failed to launch devkit`; the headless harness is the supported dev loop here.
 - `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
   `load-dynamic`, `api-23` to use the installed 1.23.
-- EmbeddingGemma-2's published mmproj (`n_embd=1024`) does not load against the text GGUF
-  (`n_embd=512`) in llama.cpp b12994; the server rejects image input. Do not re-enable
-  `--mmproj` until a matching projector/runtime is verified. `embed_image` falls back to OCR
-  text on the item.
+- EmbeddingGemma-2's `main` mmproj was re-uploaded 2026-11-01 with `n_embd=1024` and is
+  rejected against the 512-d text GGUF. Pin `bfcd298762` (`c4a8a5…`) in `scripts/fetch-models.sh`;
+  that revision gives working image vectors. Do not switch the URL back to `main`. If the
+  projector is missing, `embed_image` falls back to OCR text.
 - OCR rec width matters: 320 px on a wide line fails; clamp aspect-preserving width to
   [320, 960] (see `src/ocr.rs`).
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.

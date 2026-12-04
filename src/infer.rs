@@ -23,7 +23,9 @@ pub fn query_input(text: &str) -> String {
 pub struct LlamaStatus {
     pub binary: Option<PathBuf>,
     pub embedder: PathBuf,
+    pub mmproj: PathBuf,
     pub ready: bool,
+    pub image_ready: bool,
 }
 
 pub fn find_llama_server(paths: &Paths) -> Option<PathBuf> {
@@ -51,12 +53,16 @@ pub fn find_llama_server(paths: &Paths) -> Option<PathBuf> {
 pub fn status(paths: &Paths) -> LlamaStatus {
     let binary = find_llama_server(paths);
     let embedder = paths.embedder();
+    let mmproj = paths.embedder_mmproj();
     let ready = binary.is_some() && embedder.is_file();
+    let image_ready = ready && mmproj.is_file();
 
     LlamaStatus {
         binary,
         embedder,
+        mmproj,
         ready,
+        image_ready,
     }
 }
 
@@ -201,10 +207,12 @@ impl Server {
             "--no-webui",
         ]);
 
-        // NOTE: EmbeddingGemma-2's published mmproj is n_embd=1024 while the
-        // text GGUF is 512; llama.cpp b12994 rejects it. Text embeddings are
-        // unaffected. Image vectors fall back to OCR text until upstream fixes
-        // the projector/runtime combination.
+        // The pinned mmproj revision is required: the 2026-11-01 upload reports
+        // n_embd=1024 and is rejected against the 512-d text GGUF.
+        let mmproj = paths.embedder_mmproj();
+        if mmproj.is_file() {
+            command.arg("--mmproj").arg(&mmproj);
+        }
         let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))

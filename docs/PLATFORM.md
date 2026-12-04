@@ -181,21 +181,28 @@ test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses k
 - `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
   (OCR text is embedded, mmproj skipped).
 
-## Image embeddings are blocked upstream
+## Image embeddings require a pinned mmproj
 
-The published EmbeddingGemma-2 projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, official and
-Unsloth builds) reports `n_embd = 1024`; the text GGUFs report `512`. llama.cpp b12994 refuses
-to load the pair:
+The `main` revision of `mmproj-embeddinggemma-2-Q8_0.gguf` was re-uploaded 2026-11-01 and now
+reports `n_embd = 1024`; the text GGUFs report `512`, so llama.cpp rejects it:
 
 ```
 mtmd_init_from_file: error: mismatch between text model (n_embd = 512) and mmproj (n_embd = 1024)
-hint: you may be using wrong mmproj
 ```
 
-Without `--mmproj`, image input returns `500 image input is not supported`. Unsloth's own
-guide says llama.cpp covers text embeddings and images require a runtime with explicit encoder
-support. The app therefore embeds screenshot OCR text as the fallback. Do not re-enable
-`--mmproj` until a matching projector/runtime combination is verified.
+The earlier HF revision **`bfcd298762`** (SHA `c4a8a526…`, 554,821,024 bytes) has the correct
+projector and loads on llama.cpp b12994 with the Unsloth text Q8. Verified on solid red/blue
+64×64 PNGs:
+
+- cos(red image, blue image) = **0.891**
+- cos(red image, text "port already in use") = **0.604**
+- output 768-d, truncated to 256 + L2; image embed first call ~3.2 s (vision encoder load),
+  then sub-second.
+
+`scripts/fetch-models.sh` pins the URL to that revision. Do **not** change it back to `main`.
+The llama-server command uses `--mmproj` plus `--ctx-size/--batch-size/--ubatch-size 4096`;
+without the projector, image input returns `500 image input is not supported` and screenshot
+rows fall back to OCR-text vectors.
 
 ## Screenshot vs OCR
 

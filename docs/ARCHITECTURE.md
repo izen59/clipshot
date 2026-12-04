@@ -122,8 +122,8 @@ subscribe to `org.freedesktop.portal.Request.Response` before calling, use a uni
 Screenshot actions (region/window/screen/monitor):
 hash → save full PNG to `$XDG_PICTURES_DIR/clipshot` → downscaled thumb → OCR text →
 insert image item with `thumb`, local `path` and text → FTS → copy the image to the clipboard
-via `SetClipboardImage` → embed the image (fallback to OCR text while the EmbeddingGemma-2
-projector is incompatible) → refresh the window.
+via `SetClipboardImage` → embed the image through the pinned projector (OCR text is the
+fail-soft fallback) → refresh the window.
 
 OCR actions use the same region overlay but stop at text: OCR → insert a text-only item →
 `SetClipboardText`. No image or thumbnail is saved/stored. Screenshots and OCR are deliberately
@@ -149,8 +149,8 @@ keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the 
 - FTS → `bm25(items_fts)` ascending.
 - S4: query embedding → cosine over all vectors (streamed, not loaded into one big buffer) →
   RRF with `k = 60` → top 50.
-- Screenshot image vectors currently fall back to OCR-text embeddings; llama.cpp b12994 rejects
-  the published mmproj (`n_embd 1024` vs text `512`).
+- Screenshot rows embed the image itself through the pinned EmbeddingGemma-2 projector; if the
+  projector is missing or incompatible, they fall back to OCR-text vectors.
 - FTS results are shown immediately; semantic results update when the embedder answers.
 - If the embedder is absent or dies, search remains FTS-only. Never refuse to start.
 

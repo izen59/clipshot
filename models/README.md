@@ -8,7 +8,7 @@ Not committed. Fetch them with `scripts/fetch-models.sh` (default: OCR + embedde
 | OCR recognition | `ocr/rec.onnx` | 21,159,378 | `5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634` |
 | OCR dictionary | `ocr/ppocrv6_dict.txt` | 74,947 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
 | Embedder (Unsloth) | `embed/embeddinggemma-2-Q8_0.gguf` | 309,855,520 | `6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc` |
-| Image projector (official, currently unused) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,056 | `0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8` |
+| Image projector (official, pinned `bfcd298762`) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,024 | `c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f` |
 
 Deferred VLM (`--vlm`, not part of v1):
 
@@ -22,7 +22,6 @@ Override with `CLIPSHOT_MODEL_DIR` or `scripts/fetch-models.sh --dir PATH`.
 
 Licenses: PP-OCRv6 and EmbeddingGemma-2 are Apache-2.0; VisionPsy2 is Apache-2.0.
 
-The projector reports `n_embd=1024` while the text GGUF is `512`; llama.cpp b12994 rejects the
-pair, and image input returns `image input is not supported`. Text embeddings and screenshot
-OCR-text fallback work. Keep `--mmproj` disabled until upstream publishes a matching projector
-or llama.cpp fixes the mismatch.
+The `main` revision of the projector (uploaded 2026-11-01) reports `n_embd=1024` and is
+rejected by llama.cpp against the 512-d text GGUF. The pinned `bfcd298762` revision has the
+correct dimension and image embeddings work. Do not move this URL back to `main`.
