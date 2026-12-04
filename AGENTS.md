@@ -81,6 +81,18 @@ cargo clippy --all-targets --features gui -- -D warnings
 Always run the core tests after changing `db.rs`, `search.rs`, `secrets.rs`, `paths.rs` or
 `dbus.rs`. Always run the GUI build after changing `main.rs` or `ui.rs`.
 
+For extension changes, prefer the nested harness instead of logging out:
+
+```bash
+cargo build --release --features gui
+./scripts/dev-nested.sh
+```
+
+It uses a private D-Bus/Wayland session, temporary app data, and the real models. Ubuntu
+26.04 lacks `/usr/libexec/mutter-devkit`, so the guide's visible `--devkit` shell cannot start;
+the harness uses `--headless --virtual-monitor` and automates screen/window capture + OCR.
+One logout/login is still required for the real session to load changed extension code.
+
 ## Stage status
 
 | Stage | Scope | Status |
@@ -88,7 +100,7 @@ Always run the core tests after changing `db.rs`, `search.rs`, `secrets.rs`, `pa
 | S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | complete |
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
 | S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | implemented; paste matrix pending |
-| S3 | capture modes + PP-OCRv6 + clipboard text | implemented; live verification pending |
+| S3 | capture modes + PP-OCRv6 + clipboard text | implemented; nested harness passes; real-session check pending |
 | S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | pending |
 | S5 | deferred VLM/table action | out of v1 |
 
@@ -143,6 +155,9 @@ Never move large images through JSON; D-Bus `ay` is fine.
   the extension's `St.Clipboard`/Meta source path avoids that. Paste injection uses
   `Clutter.VirtualInputDevice` with microsecond timestamps.
 - A newly installed extension is loaded only at session start on Wayland; one logout/login.
+  For iteration, use `scripts/dev-nested.sh` (private D-Bus + headless virtual monitor).
+  `mutter-devkit` is not packaged on Ubuntu 26.04, so `gnome-shell --devkit --wayland` fails
+  with `Failed to launch devkit`; the headless harness is the supported dev loop here.
 - `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
   `load-dynamic`, `api-23` to use the installed 1.23.
 - OCR rec width matters: 320 px on a wide line fails; clamp aspect-preserving width to

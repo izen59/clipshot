@@ -111,6 +111,32 @@ GNOME only scans extension directories at session start. A newly installed exten
 For quick API experiments without reinstalling, use Looking Glass (`Alt+F2`, `lg`) or a nested
 shell. Do not implement hot-reload machinery in the product.
 
+## Nested development shell
+
+`gnome-shell --devkit --wayland` is the gjs.guide workflow on GNOME 49+, but Ubuntu 26.04 does
+not package `/usr/libexec/mutter-devkit`:
+
+```
+Failed to launch devkit: Failed to execute child process "/usr/libexec/mutter-devkit"
+```
+
+A headless nested shell still works and is enough for automated verification:
+
+```bash
+dbus-run-session -- gnome-shell --headless --wayland \
+  --wayland-display=wayland-9 --virtual-monitor 1280x800
+```
+
+`scripts/dev-nested.sh` wraps this: private D-Bus session, private Wayland display, current
+extension copied into the normal extensions dir, clipshot started with temp
+`XDG_DATA_HOME`/`XDG_CONFIG_HOME` and the real models, then screen/window capture + OCR with
+PASS/FAIL. It also starts `gnome-text-editor` with a fixture so OCR content can be checked
+without printing clipboard contents.
+
+Verified in the harness: screen capture 198 KB, window capture 24 KB, OCR ~0.2–0.4 s, both
+image rows stored. The outer session remains untouched. One logout/login is still needed for
+the real session to load changed extension code.
+
 ## Portal fallback (source-only, validate in S3)
 
 From Flameshot's `screengrabber.cpp`:

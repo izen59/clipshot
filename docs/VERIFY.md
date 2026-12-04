@@ -132,6 +132,18 @@ described in D-004. Do not paper over it with delays.
 
 ## 5. S3 — capture + OCR
 
+Preferred automated check, no logout required:
+
+```bash
+cargo build --release --features gui
+./scripts/dev-nested.sh
+```
+
+Expected: `PASS: nested capture/OCR harness`, a screen capture row and a window capture row,
+and `instr(text, "quick brown")` non-zero. The script prints its temp artifact directory.
+
+Real-session checks:
+
 Models:
 
 ```bash

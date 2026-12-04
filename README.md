@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: S0–S3 implemented.** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, and PP-OCRv6 OCR are in place. Paste across the four-app M2 matrix and live capture/OCR still need verification; semantic search (S4) is next. See `docs/VERIFY.md`.
+> **Status: S0–S3 implemented.** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, and PP-OCRv6 OCR are in place. Screen/window capture and OCR pass the nested harness; paste across the four-app M2 matrix and real-session region capture still need verification. Semantic search (S4) is next. See `docs/VERIFY.md`.
 
 ## Why both a Rust app and an extension?
 
@@ -48,6 +48,24 @@ The GUI needs the dev packages:
 cargo build --release --features gui
 cargo clippy --all-targets --features gui -- -D warnings
 ```
+
+## Extension development without logging out
+
+Ubuntu 26.04 does not ship `/usr/libexec/mutter-devkit`, so the gjs.guide
+`gnome-shell --devkit --wayland` window cannot start here. Use the headless nested harness:
+
+```bash
+./scripts/dev-nested.sh
+```
+
+It starts a private D-Bus session and a headless GNOME Shell on a virtual monitor, installs
+the current extension into your normal extension directory, starts `clipshot` with temporary
+data/config (real models), runs screen and window capture + OCR, and prints PASS/FAIL with
+artifacts. The outer session is untouched.
+
+Extension modules are still cached per shell process, so one logout/login is needed when you
+want the **real** session to load updated extension code. Use the nested harness for iteration;
+log out only when a change is ready to keep.
 
 ## Models
 

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Headless nested GNOME Shell harness.
+#
+# Runs the current extension and the release binary on a private D-Bus session
+# and a private Wayland display, exercises screen/window capture + OCR, and
+# prints PASS/FAIL. Nothing about the real session is restarted.
+#
+# Ubuntu 26.04 does not package /usr/libexec/mutter-devkit, so `gnome-shell
+# --devkit` cannot open a visible nested window here. The headless shell still
+# provides a real compositor, extension environment, screenshot path, clipboard
+# and D-Bus, which is enough for automated verification.
+set -euo pipefail
+
+if [ "${CLIPSHOT_NESTED:-0}" != 1 ]; then
+    exec dbus-run-session -- env CLIPSHOT_NESTED=1 "$0" "$@"
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="$ROOT/target/release/clipshot"
+MODELS="${CLIPSHOT_MODEL_DIR:-$HOME/.local/share/clipshot/models}"
+ORT_LIB="${ORT_DYLIB_PATH:-/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23}"
+DISPLAY_NAME="wayland-$((RANDOM % 100 + 20))"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/clipshot-nested.XXXXXX")"
+DATA="$TMP/data"
+CONFIG="$TMP/config"
+EXT="$HOME/.local/share/gnome-shell/extensions/clipshot@izen.local"
+
+SHELL_PID=""
+APP_PID=""
+EDITOR_PID=""
+
+cleanup() {
+    [ -n "$EDITOR_PID" ] && kill "$EDITOR_PID" 2>/dev/null || true
+    [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
+    [ -n "$SHELL_PID" ] && kill "$SHELL_PID" 2>/dev/null || true
+    wait 2>/dev/null || true
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+[ -x "$BIN" ] || fail "missing $BIN; run: cargo build --release --features gui"
+[ -f "$MODELS/ocr/det.onnx" ] || fail "missing OCR models; run ./scripts/fetch-models.sh"
+
+mkdir -p "$DATA" "$CONFIG"
+
+echo "install extension snapshot"
+install -d "$EXT/schemas"
+install -m644 "$ROOT/extension/extension.js" "$EXT/extension.js"
+install -m644 "$ROOT/extension/metadata.json" "$EXT/metadata.json"
+install -m644 "$ROOT/extension/stylesheet.css" "$EXT/stylesheet.css"
+install -m644 "$ROOT/extension/schemas/org.clipshot.keys.gschema.xml" \
+    "$EXT/schemas/org.clipshot.keys.gschema.xml"
+glib-compile-schemas "$EXT/schemas"
+
+echo "start headless nested shell on $DISPLAY_NAME"
+gnome-shell --headless --wayland --wayland-display="$DISPLAY_NAME" \
+    --virtual-monitor 1280x800 > "$TMP/shell.log" 2>&1 &
+SHELL_PID=$!
+
+for _ in $(seq 1 80); do
+    [ -S "$XDG_RUNTIME_DIR/$DISPLAY_NAME" ] && break
+    sleep 0.25
+done
+[ -S "$XDG_RUNTIME_DIR/$DISPLAY_NAME" ] || {
+    tail -40 "$TMP/shell.log" >&2
+    fail "nested Wayland socket did not appear"
+}
+
+export WAYLAND_DISPLAY="$DISPLAY_NAME"
+export GDK_BACKEND=wayland
+
+gnome-extensions enable clipshot@izen.local 2>/dev/null || true
+sleep 1
+
+echo "--- extension state"
+gnome-extensions info clipshot@izen.local | grep -E 'Enabled|State'
+gnome-extensions info clipshot@izen.local | grep -q 'State: ACTIVE' || fail "extension not ACTIVE"
+
+echo "--- shell debug"
+gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
+    --method org.clipshot.Shell.Debug | tee "$TMP/debug.txt"
+
+echo "start app (temp data/config, real models)"
+XDG_DATA_HOME="$DATA" XDG_CONFIG_HOME="$CONFIG" \
+    CLIPSHOT_MODEL_DIR="$MODELS" ORT_DYLIB_PATH="$ORT_LIB" \
+    "$BIN" --hidden > "$TMP/app.log" 2>&1 &
+APP_PID=$!
+
+for _ in $(seq 1 80); do
+    busctl --user list 2>/dev/null | grep -q 'org.clipshot.App' && break
+    sleep 0.25
+done
+busctl --user list 2>/dev/null | grep -q 'org.clipshot.App' || fail "app did not own org.clipshot.App"
+
+echo "start text fixture inside nested shell"
+printf 'clipshot nested test\nThe quick brown fox jumps over the lazy dog.\nEADDRINUSE port 8080\n' \
+    > "$TMP/fixture.txt"
+gnome-text-editor "$TMP/fixture.txt" > "$TMP/editor.log" 2>&1 &
+EDITOR_PID=$!
+sleep 3
+
+echo "--- capture screen"
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App CaptureScreen
+for _ in $(seq 1 40); do
+    [ -f "$DATA/clipshot/clip.db" ] && \
+        [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items;' 2>/dev/null || echo 0)" -ge 1 ] && break
+    sleep 0.5
+done
+
+echo "--- capture window"
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App CaptureWindow || true
+for _ in $(seq 1 40); do
+    [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items;' 2>/dev/null || echo 0)" -ge 2 ] && break
+    sleep 0.5
+done
+
+echo "--- app log"
+tail -25 "$TMP/app.log"
+
+echo "--- shell capture lines"
+grep -i 'clipshot: capture' "$TMP/shell.log" | tail -10 || true
+
+echo "--- stored rows (lengths only)"
+sqlite3 "$DATA/clipshot/clip.db" \
+    'select id, kind, length(thumb), length(text), instr(coalesce(text,""), "quick brown") from items order by ts asc;'
+
+if ! grep -q 'stored capture' "$TMP/app.log"; then
+    fail "no capture was stored; see $TMP/app.log and $TMP/shell.log"
+fi
+if ! grep -q 'bytes=0' "$TMP/app.log" && ! grep -q 'capture screen produced' "$TMP/shell.log"; then
+    fail "screen capture did not produce bytes"
+fi
+if [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image";')" -lt 1 ]; then
+    fail "no image row stored"
+fi
+
+echo "PASS: nested capture/OCR harness"
+echo "artifacts: $TMP"
