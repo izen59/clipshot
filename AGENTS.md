@@ -1,0 +1,157 @@
+# AGENTS.md
+
+Operational contract for anyone (human or agent) changing clipshot.
+
+## Read this first, in order
+
+1. `README.md` — what the product is and how to run it.
+2. `docs/ARCHITECTURE.md` — process split, D-Bus contracts, data flow.
+3. `docs/PLATFORM.md` — verified GNOME 50/Wayland facts and traps.
+4. `docs/DECISIONS.md` — why the design is what it is; do not re-litigate silently.
+5. `docs/VERIFY.md` — how to prove a stage works.
+6. `docs/SECURITY.md` — what must never be stored or logged.
+
+## Non-negotiables
+
+- **GNOME Wayland only.** No X11 fallback, `xdotool`, `grim`, `slurp`, `scrot`, or
+  StatusNotifierItem/AppIndicator.
+- **One resident Rust process.** The GTK UI lives in that process. The GNOME extension runs
+  inside gnome-shell; it must not become a second app with storage or models.
+- **The extension is the only clipboard/hotkey/capture/paste authority.** Do not try to read
+  the clipboard from Rust while another app is focused.
+- **No polling for clipboard changes.** Use `Meta.Selection` `owner-changed`.
+- **Do not store original screenshots.** Store a thumbnail and extracted text only. Capture
+  bytes live in memory or `$XDG_RUNTIME_DIR` and are deleted after ingest.
+- **Never log clipboard or OCR contents.** Log IDs, counts, paths, reasons, timings only.
+- **Do not add dependencies without asking.** Current approved additions: `regex`.
+  `relm4` was intentionally removed in favour of plain `gtk4-rs`.
+- **Do not add models or binaries to git.** Everything under `models/` except its README, and
+  any `.onnx`/`.gguf` file, is ignored.
+- **Do not add a license** until the owner chooses one.
+- **Do not change anything outside this repo** (system packages, GNOME settings, user units)
+  without explicit approval. `scripts/install.sh` is the sanctioned installer.
+
+## Environment assumptions (verified)
+
+- Ubuntu 26.04.1, GNOME Shell 50.1, Wayland, Rust 1.100.
+- GTK 4.22 / libadwaita 1.9 available; dev packages must be installed to build the GUI.
+- `libonnxruntime.so.1.23` is installed; `ort` uses `load-dynamic` + `api-23`.
+- llama.cpp b12994 prebuilt supports `gemma-embedding2` and `qwen35/qwen3vl`.
+- Shell screenshot D-Bus is access-denied to normal clients; see `docs/PLATFORM.md`.
+
+## Repo map
+
+```
+src/lib.rs        core library (no GTK, testable without dev packages)
+src/main.rs       binary: CLI, tokio runtime, zbus setup, GTK lifecycle
+src/ui.rs         the single GTK window (compact/expanded)
+src/dbus.rs       org.clipshot.App interface + UiCommand
+src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
+src/search.rs     FTS query sanitising + reciprocal-rank fusion
+src/secrets.rs    exclusion list + regex/Luhn filters
+src/paths.rs      XDG/model/llama path resolution
+src/ocr.rs        OCR model paths and tuning constants (implementation in S3)
+src/infer.rs      llama-server discovery/status (embeddings in S4)
+src/capture.rs    CaptureMode and capture backends (implementation in S3)
+extension/        GJS shell extension, settings schema, stylesheet
+scripts/          fetch-models, fetch-llama, install
+packaging/        clipshot.service
+docs/             architecture, decisions, platform, verify, security
+```
+
+## Build and test
+
+Before GTK dev packages are installed:
+
+```bash
+cargo fmt --all -- --check
+cargo check --lib --no-default-features
+cargo test  --lib --no-default-features
+cargo clippy --lib --no-default-features -- -D warnings
+```
+
+After installing GTK:
+
+```bash
+cargo build --release --features gui
+cargo clippy --all-targets --features gui -- -D warnings
+```
+
+Always run the core tests after changing `db.rs`, `search.rs`, `secrets.rs`, `paths.rs` or
+`dbus.rs`. Always run the GUI build after changing `main.rs` or `ui.rs`.
+
+## Stage status
+
+| Stage | Scope | Status |
+|---|---|---|
+| S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | scaffolded |
+| S1 | text clipboard ingestion, dedupe, pause, secret tests | pending |
+| S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | partial |
+| S3 | capture modes + PP-OCRv6 + clipboard text | pending |
+| S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | pending |
+| S5 | deferred VLM/table action | out of v1 |
+
+Definition of done for every stage:
+
+1. `cargo fmt --all -- --check` clean.
+2. `cargo test --lib --no-default-features` passing.
+3. GUI build and clippy clean once GTK is installed.
+4. Manual checks in `docs/VERIFY.md` for that stage pass on the real GNOME session.
+5. `README.md`/docs updated if behaviour or commands changed.
+6. One commit per stage, not per file.
+
+## D-Bus contracts
+
+App: `org.clipshot.App` at `/org/clipshot/App`.
+
+Implemented in S0: `Capture`, `CaptureWindow`, `CaptureScreen`, `CaptureMonitor`,
+`ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
+`NotifyClipboardChanged`, property `Paused`. Search returns `a(ssd)` (id, text, score).
+
+Planned extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
+`CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
+`GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `Paste(text)`.
+
+Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
+Never move large images through JSON; D-Bus `ay` is fine.
+
+## Coding rules
+
+- Keep the core (`src/lib.rs` and modules) free of GTK imports; only `main.rs`/`ui.rs` may use
+  `gtk`/`adw`. This keeps `cargo test --lib --no-default-features` useful.
+- No `unwrap()`/`expect()` in production paths except documented invariants. Tests may use them.
+- DB writes that span rows (Forget) must be transactional; FTS and vector rows must not leak.
+- All SQL uses parameters. FTS input goes through `search::fts_query`.
+- Convert timestamps to ms since epoch; store vectors as little-endian `f32` BLOBs.
+- Keep the window pre-created and hidden; `ShowHistory` presents it. Do not spawn a process
+  to show a window.
+- No clipboard content in `eprintln!`/journal. No model file contents in logs.
+- Prefer small modules and plain functions over frameworks. The UI is one window by design.
+
+## Known traps
+
+- Shell screenshot D-Bus (`org.gnome.Shell.Screenshot`) is allowlisted to the portal and
+  media-keys daemon. Normal clients and extensions are denied. Use the in-process
+  `Shell.Screenshot` GObject from the extension; portal is the fallback.
+- `Meta.Selection` is reachable via `global.display.get_selection()` in an extension. Use
+  `owner-changed`; `Meta.SelectionType` names are `SELECTION_CLIPBOARD`/`SELECTION_PRIMARY`.
+- `SelectArea` output and `screenshot_area` input are physical stage coordinates; do not
+  apply the scale factor twice.
+- GNOME >= 46 rejects an empty portal parent window on the Screenshot portal; pass `wayland:`.
+- GNOME Wayland clipboard copies require a visible window when the app owns the clipboard;
+  the extension's `St.Clipboard`/Meta source path avoids that. Paste injection uses
+  `Clutter.VirtualInputDevice` with microsecond timestamps.
+- A newly installed extension is loaded only at session start on Wayland; one logout/login.
+- `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
+  `load-dynamic`, `api-23` to use the installed 1.23.
+- OCR rec width matters: 320 px on a wide line fails; clamp aspect-preserving width to
+  [320, 960] (see `src/ocr.rs`).
+- EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.
+- FTS5 external-content tables need the insert/delete/update triggers in `db.rs`; do not
+  insert into `items_fts` manually alongside them.
+
+## Reporting
+
+If a test fails, report the exact command and output. If a platform constraint blocks the
+work, stop and report; do not invent an XWayland/`xdotool` workaround. Do not claim a stage
+is done without the manual check.

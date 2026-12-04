@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.clipshot.extensions.clipshot" path="/org/clipshot/extensions/clipshot/">
+    <key name="history-hotkey" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;v']</default>
+      <summary>Show clipboard history</summary>
+    </key>
+    <key name="capture-region-hotkey" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;s']</default>
+      <summary>Capture a screen region</summary>
+    </key>
+    <key name="capture-window-hotkey" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;w']</default>
+      <summary>Capture the active window</summary>
+    </key>
+    <key name="capture-screen-hotkey" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;f']</default>
+      <summary>Capture the full screen</summary>
+    </key>
+    <key name="capture-monitor-hotkey" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;m']</default>
+      <summary>Capture the active monitor</summary>
+    </key>
+    <key name="include-window-frame" type="b">
+      <default>true</default>
+      <summary>Include the window frame when capturing a window</summary>
+    </key>
+    <key name="include-cursor" type="b">
+      <default>false</default>
+      <summary>Include the pointer in full screen and window captures</summary>
+    </key>
+    <key name="paste-shortcut" type="s">
+      <default>'ctrl+v'</default>
+      <summary>Paste shortcut sent by the extension: ctrl+v or shift+insert</summary>
+    </key>
+  </schema>
+</schemalist>

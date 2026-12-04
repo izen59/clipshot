@@ -1,0 +1,116 @@
+# Security and privacy
+
+## Threat model
+
+Single user, single machine, GNOME Wayland. The session bus is already per-user; any process
+running as the same user can call `org.clipshot.App`. The protection goal is not isolation from
+the user's own processes, but:
+
+1. not retaining secrets that were copied by accident or by a password manager;
+2. not storing original screenshots;
+3. not leaking clipboard contents into logs or crash reports;
+4. keeping the database private to the user;
+5. failing in a way that does not silently widen exposure.
+
+## Filtering layers
+
+### 1. Extension, before data crosses D-Bus
+
+- Reject any clipboard advertising `x-kde-passwordManagerHint`. GNOME Clipboard History uses the
+  same check before reading text.
+- The extension does not log clipboard contents.
+
+### 2. App, before insert
+
+`src/secrets.rs` applies, in order:
+
+- **Excluded app:** WM_CLASS contains one of the configured app names (default: keepassxc,
+  1password, bitwarden, seahorse), case-insensitive.
+- **Size:** text longer than `max_text_bytes` (default 1 MB) is dropped.
+- **Patterns:** compiled regexes from config (API keys, PEM blocks, JWTs, generic
+  secret/password assignments).
+- **Card numbers:** 13–19 digit runs validated with Luhn.
+
+The config lives at `${XDG_CONFIG_HOME}/clipshot/config.json`; the exclusion list is data, not
+code. Invalid regexes are a startup error, not a silent skip.
+
+This is best-effort. Pattern misses are possible; the product must never claim it catches all
+secrets.
+
+## What is stored
+
+- Text entries: the text, source app, timestamp, SHA-256.
+- Image entries: a downscaled thumbnail (WebP), OCR text, source app, timestamp, SHA-256.
+- **Never the original screenshot/image.** The full PNG exists in memory during OCR and is
+  dropped afterwards. The portal fallback's file is deleted after reading.
+- Vectors: 256 little-endian f32 values per item (S4).
+
+## At rest
+
+- Data dir `~/.local/share/clipshot` is created `0700`.
+- Database file `clip.db` is set `0600`; WAL/SHM inherit the directory permissions.
+- Config dir `~/.config/clipshot` is `0700`; the default config is installed `0600`.
+- The DB is not encrypted. Full-disk encryption is the OS-level control. Do not add a custom
+  cipher without an explicit product decision.
+
+## Logging
+
+Allowed: item IDs, counts, byte sizes, file paths, model/runtime status, D-Bus method names,
+timings, source app *names* (not contents), error messages that do not embed clipboard text.
+
+Forbidden: the text of a copied/OCR'd item, image bytes, query text that could be a secret,
+full D-Bus payloads, model contents.
+
+`dbus.rs` logs `source_app` on `NotifyClipboardChanged`; that is an app name, not content. Keep
+it that way.
+
+## Forget and deletion
+
+`Forget` must remove in one transaction:
+
+- `items` row;
+- `items_fts` entry (trigger);
+- `vectors` row (`ON DELETE CASCADE`).
+
+There is no soft-delete and no trash. The operation is immediate. Verify with `docs/VERIFY.md`.
+
+## D-Bus exposure
+
+- Both services are on the session bus, same user. There is no authentication because the bus
+  is already per-user.
+- `Search` returns stored text. Any same-user process could read the history; this is inherent
+  to a user-level clipboard manager.
+- The extension is trusted code running in gnome-shell. Do not let the app send arbitrary
+  shell commands or file paths to it beyond the documented clipboard/capture/paste methods.
+- Never expose a method that deletes arbitrary files or writes arbitrary paths from the app.
+
+## Capture privacy
+
+- The extension returns raw PNG bytes; no user-visible file is created.
+- The portal fallback receives a file URI from the compositor. Read it, copy what is needed, then
+  delete it (`Gio.File::delete`), matching Flameshot. Do not leave screenshots in `~/Pictures`.
+- Do not upload anything. The only network traffic allowed is `127.0.0.1` to llama-server.
+- `reqwest` is built without TLS for this reason; there is no external endpoint.
+
+## Model and binary supply chain
+
+- Model files are pinned by SHA-256 in `scripts/fetch-models.sh`; the script refuses a mismatch.
+- llama.cpp is a pinned GitHub release with a pinned SHA-256 in `scripts/fetch-llama.sh`.
+- Models are not committed and are excluded by `.gitignore`.
+- Licenses: PP-OCRv6 and EmbeddingGemma-2 Apache-2.0; VisionPsy2 Apache-2.0; llama.cpp MIT.
+  The project's own license is intentionally undecided.
+
+## Failure modes
+
+- Missing models → OCR/semantic features disabled; text history still works.
+- Missing llama-server → FTS-only; no crash.
+- Database write failure → log IDs/error class; do not log contents; do not corrupt the DB.
+- Extension absent → app still runs; capture falls back to the portal where possible.
+- App absent → extension logs/ignores; clipboard changes are not buffered indefinitely.
+
+## Out of scope
+
+- Encryption of the database.
+- Cross-user or network sync.
+- Cloud OCR/embeddings.
+- Hiding history from other same-user processes.

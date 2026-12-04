@@ -1,0 +1,18 @@
+[Unit]
+Description=clipshot clipboard history and OCR
+After=graphical-session.target
+PartOf=graphical-session.target
+Wants=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/clipshot --hidden
+Restart=on-failure
+RestartSec=2
+Environment=RUST_BACKTRACE=1
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target

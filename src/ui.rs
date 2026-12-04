@@ -1,0 +1,316 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use adw::prelude::*;
+use gtk::glib;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use clipshot::db::{Db, Item};
+use clipshot::dbus::UiCommand;
+
+pub fn build(
+    app: &adw::Application,
+    mut receiver: UnboundedReceiver<UiCommand>,
+    db: Arc<Db>,
+    start_hidden: bool,
+) {
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("clipshot")
+        .default_width(660)
+        .default_height(480)
+        .build();
+    window.set_hide_on_close(true);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    top.set_margin_top(8);
+    top.set_margin_bottom(8);
+    top.set_margin_start(10);
+    top.set_margin_end(10);
+
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search clipboard history")
+        .hexpand(true)
+        .build();
+
+    let expand = gtk::ToggleButton::with_label("Expand");
+    top.append(&search);
+    top.append(&expand);
+
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    list.set_show_separators(true);
+
+    let scrolled = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&list)
+        .build();
+
+    let status = gtk::Label::new(Some("Loading…"));
+    status.set_xalign(0.0);
+    status.set_margin_top(6);
+    status.set_margin_bottom(6);
+    status.set_margin_start(12);
+    status.set_margin_end(12);
+    status.add_css_class("dim-label");
+
+    root.append(&top);
+    root.append(&scrolled);
+    root.append(&status);
+    window.set_content(Some(&root));
+
+    let items: Rc<RefCell<Vec<Item>>> = Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let db = db.clone();
+        let list = list.clone();
+        let status = status.clone();
+        let items = items.clone();
+        search.connect_search_changed(move |entry| {
+            refresh(&db, entry.text().as_str(), &list, &items, &status);
+        });
+    }
+
+    {
+        let items = items.clone();
+        let window = window.clone();
+        list.connect_row_activated(move |_, row| {
+            let index = row.index();
+            if index < 0 {
+                return;
+            }
+            let item = items.borrow().get(index as usize).cloned();
+            if let Some(item) = item {
+                copy_item(&item, &window);
+            }
+        });
+    }
+
+    {
+        let items = items.clone();
+        let window = window.clone();
+        search.connect_activate(move |_| {
+            let item = items.borrow().first().cloned();
+            if let Some(item) = item {
+                copy_item(&item, &window);
+            }
+        });
+    }
+
+    {
+        let window_for_key = window.clone();
+        let controller = gtk::EventControllerKey::new();
+        controller.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gtk::gdk::Key::Escape {
+                window_for_key.set_visible(false);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(controller);
+    }
+
+    {
+        let window = window.clone();
+        expand.connect_toggled(move |button| {
+            if button.is_active() {
+                button.set_label("Collapse");
+                window.set_default_size(1000, 700);
+            } else {
+                button.set_label("Expand");
+                window.set_default_size(660, 480);
+            }
+            window.queue_resize();
+        });
+    }
+
+    {
+        let window = window.clone();
+        window.connect_close_request(move |window| {
+            window.set_visible(false);
+            glib::Propagation::Stop
+        });
+    }
+
+    let app = app.clone();
+    let window_for_commands = window.clone();
+    let search_for_commands = search.clone();
+    let list_for_commands = list.clone();
+    let status_for_commands = status.clone();
+    let items_for_commands = items.clone();
+    let db_for_commands = db.clone();
+
+    glib::MainContext::default().spawn_local(async move {
+        while let Some(command) = receiver.recv().await {
+            match command {
+                UiCommand::ShowHistory(query) => {
+                    if let Some(query) = query {
+                        search_for_commands.set_text(&query);
+                    } else {
+                        refresh(
+                            &db_for_commands,
+                            search_for_commands.text().as_str(),
+                            &list_for_commands,
+                            &items_for_commands,
+                            &status_for_commands,
+                        );
+                    }
+                    window_for_commands.present();
+                    search_for_commands.grab_focus();
+                }
+                UiCommand::Capture(mode) => {
+                    status_for_commands
+                        .set_text(&format!("capture requested: {} (stage S3)", mode.as_str()));
+                }
+                UiCommand::SetPaused(paused) => {
+                    status_for_commands.set_text(if paused {
+                        "Paused — clipboard recording is off"
+                    } else {
+                        "Recording"
+                    });
+                }
+                UiCommand::SetPinned(id, pinned) => {
+                    if let Ok(id) = id.parse::<i64>() {
+                        if let Err(error) = db_for_commands.set_pinned(id, pinned) {
+                            eprintln!("clipshot: set_pinned failed: {error}");
+                        }
+                    }
+                    refresh(
+                        &db_for_commands,
+                        search_for_commands.text().as_str(),
+                        &list_for_commands,
+                        &items_for_commands,
+                        &status_for_commands,
+                    );
+                }
+                UiCommand::Forget(id) => {
+                    if let Ok(id) = id.parse::<i64>() {
+                        if let Err(error) = db_for_commands.forget(id) {
+                            eprintln!("clipshot: forget failed: {error}");
+                        }
+                    }
+                    refresh(
+                        &db_for_commands,
+                        search_for_commands.text().as_str(),
+                        &list_for_commands,
+                        &items_for_commands,
+                        &status_for_commands,
+                    );
+                }
+                UiCommand::Quit => {
+                    app.quit();
+                    break;
+                }
+            }
+        }
+    });
+
+    refresh(&db, "", &list, &items, &status);
+
+    if !start_hidden {
+        window.present();
+    }
+}
+
+fn refresh(
+    db: &Db,
+    query: &str,
+    list: &gtk::ListBox,
+    items: &Rc<RefCell<Vec<Item>>>,
+    status: &gtk::Label,
+) {
+    let result = if query.trim().is_empty() {
+        db.recent(50)
+    } else {
+        db.search_fts(query, 50)
+    };
+
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+
+    match result {
+        Ok(found) => {
+            *items.borrow_mut() = found.clone();
+
+            if found.is_empty() {
+                let empty = gtk::ListBoxRow::new();
+                empty.set_activatable(false);
+                let label = gtk::Label::new(Some("No clipboard history yet"));
+                label.set_margin_top(24);
+                label.set_margin_bottom(24);
+                empty.set_child(Some(&label));
+                list.append(&empty);
+            } else {
+                for item in &found {
+                    list.append(&row_for(item));
+                }
+            }
+
+            status.set_text(&format!("{} item(s)", found.len()));
+        }
+        Err(error) => {
+            eprintln!("clipshot: search failed: {error}");
+            status.set_text("Database error");
+            items.borrow_mut().clear();
+        }
+    }
+}
+
+fn row_for(item: &Item) -> gtk::ListBoxRow {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    body.set_margin_top(6);
+    body.set_margin_bottom(6);
+    body.set_margin_start(10);
+    body.set_margin_end(10);
+
+    let mut text = item.text.clone().unwrap_or_else(|| {
+        if item.kind == "image" {
+            "[image]".to_owned()
+        } else {
+            "[empty]".to_owned()
+        }
+    });
+    if item.pinned {
+        text.insert_str(0, "📌 ");
+    }
+
+    let primary = gtk::Label::new(Some(&text));
+    primary.set_xalign(0.0);
+    primary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    primary.set_lines(2);
+    primary.set_wrap(true);
+
+    let source = item.source_app.as_deref().unwrap_or("unknown");
+    let secondary = gtk::Label::new(Some(&format!("#{} · {}", item.id, source)));
+    secondary.set_xalign(0.0);
+    secondary.add_css_class("dim-label");
+
+    body.append(&primary);
+    body.append(&secondary);
+
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(&body));
+    row.set_activatable(true);
+    row
+}
+
+fn copy_item(item: &Item, window: &adw::ApplicationWindow) {
+    let Some(text) = item.text.as_deref() else {
+        return;
+    };
+
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+
+    // S2 replaces this with an extension Paste() call that restores focus and
+    // injects the paste shortcut. Setting the GTK clipboard only works because
+    // the popup is focused at this moment.
+    window.set_visible(false);
+}

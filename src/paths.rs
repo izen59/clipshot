@@ -1,0 +1,106 @@
+use std::env;
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+/// All filesystem locations used by clipshot. Kept in one place so tests and
+/// the doctor command can reason about them without duplicating XDG logic.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub data_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub model_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub config_path: PathBuf,
+}
+
+impl Paths {
+    pub fn from_env() -> Result<Self> {
+        let home = env::var_os("HOME").context("HOME is not set")?;
+        let home = PathBuf::from(home);
+
+        let data_dir = xdg("XDG_DATA_HOME", &home, ".local/share").join("clipshot");
+        let config_dir = xdg("XDG_CONFIG_HOME", &home, ".config").join("clipshot");
+        let cache_dir = xdg("XDG_CACHE_HOME", &home, ".cache").join("clipshot");
+        let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.clone())
+            .join("clipshot");
+
+        let model_dir = env::var_os("CLIPSHOT_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("models"));
+
+        let db_path = data_dir.join("clip.db");
+        let config_path = config_dir.join("config.json");
+
+        Ok(Self {
+            data_dir,
+            config_dir,
+            cache_dir,
+            runtime_dir,
+            model_dir,
+            db_path,
+            config_path,
+        })
+    }
+
+    /// Create private directories. Safe to call repeatedly.
+    pub fn ensure(&self) -> Result<()> {
+        for dir in [
+            &self.data_dir,
+            &self.config_dir,
+            &self.cache_dir,
+            &self.runtime_dir,
+            &self.model_dir,
+        ] {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .with_context(|| format!("creating {}", dir.display()))?;
+            // Enforce privacy even if the directory already existed.
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("securing {}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    pub fn ocr_det(&self) -> PathBuf {
+        self.model_dir.join("ocr/det.onnx")
+    }
+
+    pub fn ocr_rec(&self) -> PathBuf {
+        self.model_dir.join("ocr/rec.onnx")
+    }
+
+    pub fn ocr_dict(&self) -> PathBuf {
+        self.model_dir.join("ocr/ppocrv6_dict.txt")
+    }
+
+    pub fn embedder(&self) -> PathBuf {
+        self.model_dir.join("embed/embeddinggemma-2-Q8_0.gguf")
+    }
+
+    pub fn vlm(&self) -> PathBuf {
+        self.model_dir.join("vlm/VisionPsy2-850M-q5_k_m-imat.gguf")
+    }
+
+    pub fn vlm_mmproj(&self) -> PathBuf {
+        self.model_dir.join("vlm/mmproj-VisionPsy2-850M-q8.gguf")
+    }
+
+    pub fn llama_wrapper(&self) -> PathBuf {
+        self.data_dir.join("bin/llama-server")
+    }
+}
+
+fn xdg(variable: &str, home: &Path, fallback: &str) -> PathBuf {
+    env::var_os(variable)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(fallback))
+}

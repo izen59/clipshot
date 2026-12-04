@@ -1,0 +1,275 @@
+// Some dependencies are consumed by later stages; see AGENTS.md.
+#![allow(unused_crate_dependencies)]
+
+mod ui;
+
+use std::cell::RefCell;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use anyhow::{bail, Context, Result};
+use gtk::prelude::*;
+use tokio::sync::mpsc;
+
+use clipshot::db::Db;
+use clipshot::dbus::{self, AppHandle};
+use clipshot::paths::Paths;
+use clipshot::{infer, ocr};
+
+fn main() -> Result<()> {
+    let args = Args::parse()?;
+    configure_onnxruntime();
+    let paths = Paths::from_env()?;
+
+    match args {
+        Args::Doctor => doctor(&paths),
+        Args::Version => {
+            println!("clipshot {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Args::Help => {
+            print_help();
+            Ok(())
+        }
+        Args::Backfill => {
+            println!("embedding backfill lands in stage S4");
+            Ok(())
+        }
+        Args::Run { hidden } => run(paths, hidden),
+    }
+}
+
+fn run(paths: Paths, start_hidden: bool) -> Result<()> {
+    paths.ensure()?;
+    let db = Arc::new(Db::open(&paths.db_path)?);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let handle = AppHandle::new(tx, db.clone());
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("creating tokio runtime")?;
+
+    let connection = runtime.block_on(dbus::serve(handle.clone()))?;
+    runtime.spawn(async move {
+        // Keeping the connection alive keeps the exported object and bus name alive.
+        let _connection = connection;
+        std::future::pending::<()>().await;
+    });
+
+    let app = adw::Application::builder()
+        .application_id(clipshot::APP_ID)
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+
+    let receiver = RefCell::new(Some(rx));
+    app.connect_activate(move |app| {
+        // The hold must outlive this closure. The process is a resident service;
+        // leaking one guard for its lifetime is intentional.
+        std::mem::forget(app.hold());
+        if let Some(receiver) = receiver.borrow_mut().take() {
+            ui::build(app, receiver, db.clone(), start_hidden);
+        }
+    });
+
+    app.run();
+    Ok(())
+}
+
+#[derive(Debug)]
+enum Args {
+    Run { hidden: bool },
+    Doctor,
+    Backfill,
+    Version,
+    Help,
+}
+
+impl Args {
+    fn parse() -> Result<Self> {
+        let mut hidden = false;
+        let mut doctor = false;
+        let mut backfill = false;
+        let mut version = false;
+        let mut help = false;
+
+        for arg in env::args().skip(1) {
+            match arg.as_str() {
+                "--hidden" => hidden = true,
+                "--doctor" => doctor = true,
+                "--backfill" => backfill = true,
+                "--version" | "-V" => version = true,
+                "--help" | "-h" => help = true,
+                other => bail!("unknown argument: {other} (try --help)"),
+            }
+        }
+
+        if help {
+            Ok(Self::Help)
+        } else if version {
+            Ok(Self::Version)
+        } else if doctor {
+            Ok(Self::Doctor)
+        } else if backfill {
+            Ok(Self::Backfill)
+        } else {
+            Ok(Self::Run { hidden })
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "clipshot {}\n\n\
+         Usage: clipshot [OPTIONS]\n\n\
+         Options:\n\
+           --hidden      Start resident without presenting the window\n\
+           --doctor      Print detected versions, models and runtime status\n\
+           --backfill    Backfill embeddings for existing rows (S4)\n\
+           --version     Print version\n\
+           --help        Show this help",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn doctor(paths: &Paths) -> Result<()> {
+    println!("clipshot {}", env!("CARGO_PKG_VERSION"));
+    println!("os: {}", os_pretty_name());
+    println!(
+        "session: {} / {}",
+        env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into()),
+        env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".into())
+    );
+    println!(
+        "wayland display: {}",
+        env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "unset".into())
+    );
+    println!(
+        "gtk: {}.{}.{}",
+        gtk::major_version(),
+        gtk::minor_version(),
+        gtk::micro_version()
+    );
+    println!(
+        "libadwaita: {}.{}.{}",
+        adw::major_version(),
+        adw::minor_version(),
+        adw::micro_version()
+    );
+    println!(
+        "gnome-shell: {}",
+        command_line("gnome-shell", &["--version"])
+    );
+
+    let shell_version = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.Shell",
+            "--object-path",
+            "/org/gnome/Shell",
+            "--method",
+            "org.freedesktop.DBus.Properties.Get",
+            "org.gnome.Shell",
+            "ShellVersion",
+        ])
+        .output();
+    match shell_version {
+        Ok(output) if output.status.success() => {
+            println!(
+                "gnome-shell dbus: {}",
+                String::from_utf8_lossy(&output.stdout).trim()
+            );
+        }
+        _ => println!("gnome-shell dbus: unavailable"),
+    }
+
+    let ort = env::var("ORT_DYLIB_PATH").unwrap_or_else(|_| "auto".into());
+    println!("onnxruntime: {ort}");
+
+    let ocr = ocr::status(paths);
+    println!(
+        "ocr models: {} ({}, {}, {})",
+        yes_no(ocr.ready),
+        ocr.det.display(),
+        ocr.rec.display(),
+        ocr.dict.display()
+    );
+
+    let llama = infer::status(paths);
+    println!(
+        "llama-server: {} (embedder: {})",
+        llama
+            .binary
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "missing".into()),
+        llama.embedder.display()
+    );
+
+    let extension = extension_dir().join("metadata.json");
+    println!(
+        "extension: {} ({})",
+        yes_no(extension.is_file()),
+        extension.display()
+    );
+    println!("database: {}", paths.db_path.display());
+
+    Ok(())
+}
+
+fn configure_onnxruntime() {
+    if env::var_os("ORT_DYLIB_PATH").is_some() {
+        return;
+    }
+
+    for candidate in [
+        "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23",
+        "/usr/lib/libonnxruntime.so",
+    ] {
+        if Path::new(candidate).is_file() {
+            env::set_var("ORT_DYLIB_PATH", candidate);
+            return;
+        }
+    }
+}
+
+fn os_pretty_name() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("PRETTY_NAME=").map(str::to_owned))
+        })
+        .map(|name| name.trim_matches('"').to_owned())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn command_line(program: &str, args: &[&str]) -> String {
+    match Command::new(program).args(args).output() {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+        _ => format!("{program}: unavailable"),
+    }
+}
+
+fn extension_dir() -> PathBuf {
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from(".local/share"));
+
+    data.join("gnome-shell/extensions").join(clipshot::EXT_UUID)
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "ok"
+    } else {
+        "missing"
+    }
+}

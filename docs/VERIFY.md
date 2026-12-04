@@ -1,0 +1,230 @@
+# Verification
+
+Run the relevant block after each stage. Report failures with the exact command and output.
+
+## 0. Core (works before GTK dev packages)
+
+```bash
+cargo fmt --all -- --check
+cargo check --lib --no-default-features
+cargo test  --lib --no-default-features
+cargo clippy --lib --no-default-features -- -D warnings
+```
+
+Expected: formatting clean, tests pass, no clippy warnings.
+
+## 1. Build the GUI
+
+Prerequisite:
+
+```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev sqlite3
+cargo build --release --features gui
+cargo clippy --all-targets --features gui -- -D warnings
+```
+
+First run of the GUI code may expose API drift; fix it before continuing. Then:
+
+```bash
+./target/release/clipshot --version
+./target/release/clipshot --doctor
+```
+
+`--doctor` must print GTK/libadwaita versions, GNOME Shell 50.1, OCR model presence, embedder
+presence, extension presence and the DB path.
+
+## 2. S0 — skeleton acceptance
+
+Terminal A:
+
+```bash
+./target/release/clipshot --hidden
+# or, once installed:
+journalctl --user -u clipshot -f
+```
+
+Terminal B:
+
+```bash
+busctl --user introspect org.clipshot.App /org/clipshot/App
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App ShowHistory
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Capture
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su "test" 10
+```
+
+Expected:
+
+- introspection lists `Capture`, `CaptureWindow`, `CaptureScreen`, `CaptureMonitor`,
+  `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
+  `NotifyClipboardChanged`, and property `Paused`;
+- `ShowHistory` presents the window;
+- a journal/log line appears for the call;
+- `Search` returns an empty array before any history exists.
+
+Install the extension:
+
+```bash
+./scripts/install.sh
+# log out and back in once, then:
+gnome-extensions info clipshot@izen.local
+```
+
+Expected: enabled, no errors; panel icon appears. Press `Super+Shift+V`; the window presents.
+Check `journalctl --user -u clipshot -n 20` for the D-Bus method.
+
+## 3. S1 — clipboard text
+
+1. Copy three different strings in three apps.
+2. Restart the service: `systemctl --user restart clipshot`.
+3. Inspect:
+
+```bash
+sqlite3 ~/.local/share/clipshot/clip.db \
+  'select id, kind, source_app, pinned, substr(text,1,40) from items order by ts desc;'
+```
+
+Expected: all three present, newest first. Copying an existing string again must not add a row;
+its `ts` moves to the top (`select ts from items where sha256=...`).
+
+Pause:
+
+```bash
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Pause
+# copy something; it must not appear
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Resume
+```
+
+Secrets:
+
+```bash
+cargo test --lib --no-default-features secrets
+```
+
+Expected: excluded app, API key, PEM, JWT, assignment, Luhn card and size tests pass.
+Copy a password from KeePassXC; it must not appear. Copy `sk-` text; it must not appear.
+
+## 4. S2 — UI and M2 gate
+
+Measure:
+
+```bash
+# from a shell while the window is warm (opened once before)
+time busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App ShowHistory
+```
+
+Target: the call returns in <50 ms. Then the real manual matrix:
+
+| App | Enter pastes? | Focus returned? |
+|---|---|---|
+| GNOME Text Editor | must pass | must pass |
+| GNOME Terminal | must pass | must pass |
+| Firefox | must pass | must pass |
+| VS Code | must pass | must pass |
+
+Also verify:
+
+- after paste, no duplicate history row was created by clipshot's own write;
+- Esc hides the window and leaves the clipboard unchanged;
+- clicking another window hides the popup (focus-out) without pasting.
+
+If focus or paste fails on 1+ apps, stop and switch to the shell-native quick-picker fallback
+described in D-004. Do not paper over it with delays.
+
+## 5. S3 — capture + OCR
+
+Models:
+
+```bash
+./scripts/fetch-models.sh
+```
+
+Expected: three OCR files verified; sizes 9,880,512 / 21,159,378 / 74,947.
+
+Capture checks:
+
+1. Region: `Super+Shift+S`, drag around a paragraph.
+   - the selection overlay appears;
+   - the clipboard contains the paragraph text;
+   - a new image item appears in history with OCR text;
+   - no file appears in `~/Pictures`;
+   - focus returns to the app you were in.
+2. Window: focus a text window, `Super+Shift+W`.
+   - the window (with frame per setting) is OCR'd; not the whole desktop.
+3. Screen: `Super+Shift+F`.
+   - whole desktop; OCR completes (may take seconds on 4K).
+4. Monitor: `Super+Shift+M` on a multi-monitor setup.
+5. Disable the extension, restart the app, try region capture.
+   - portal interactive fallback appears;
+   - after capture, the portal file is deleted;
+   - window/monitor modes report a clear error.
+
+HiDPI/multi-monitor: repeat region/window/monitor at 1×, 1.5×/2×, and mixed scales. Check that
+the selection rectangle is not offset or half-sized, and that the captured pixels match the
+selection (no double scaling).
+
+Performance:
+
+```bash
+# capture an 800x600 paragraph and read the app's own timing log
+journalctl --user -u clipshot -n 50 | grep -i ocr
+```
+
+Target: <500 ms. Measured reference on the target CPU: det ~76 ms at 800 long side;
+rec ~7/15/25 ms per line at 320/640/960 width.
+
+## 6. S4 — embeddings
+
+```bash
+./scripts/fetch-llama.sh
+./target/release/clipshot --doctor
+systemctl --user restart clipshot
+```
+
+Expected: `llama-server` found, embedder found. Copy the string
+`Error: listen EADDRINUSE: address already in use 127.0.0.1:8080`, then search:
+
+```bash
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search \
+  su "port already in use" 10
+```
+
+Expected: the `EADDRINUSE` item in the top 3 (after embeddings are backfilled/ingested).
+
+Kill the child (`pkill -f llama-server`) and search again:
+
+- FTS results still work;
+- semantic ranking disappears without an error dialog;
+- the supervisor restarts the child with backoff;
+- capture and OCR still work.
+
+Backfill (after implementation):
+
+```bash
+./target/release/clipshot --backfill
+sqlite3 ~/.local/share/clipshot/clip.db 'select count(*) from vectors;'
+```
+
+## 7. Installation
+
+```bash
+./scripts/install.sh
+systemctl --user status clipshot
+gnome-extensions info clipshot@izen.local
+```
+
+Expected: service active, extension enabled, one logout/login after first install.
+
+## 8. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `conflicting ownership for name org.clipshot.App` | another clipshot instance; `systemctl --user status clipshot`, `pgrep -af clipshot` |
+| hotkeys do nothing | extension enabled? logged out/in after install? `journalctl -f -o cat /usr/bin/gnome-shell` |
+| `Screenshot is not allowed` | expected for D-Bus capture; our code must not use it |
+| OCR model errors | `clipshot --doctor`; rerun `scripts/fetch-models.sh`; checksum mismatch means redownload |
+| `libonnxruntime.so` not found | `ls /usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23`; set `ORT_DYLIB_PATH` |
+| app starts but no clipboard events | Copy a new value; check `NotifyClipboardChanged` in logs; verify the extension's owner-changed listener |
+| portal capture hangs | 15 s timeout expected; check `xdg-desktop-portal-gnome` and `WAYLAND_DISPLAY` in the user unit |
+| llama-server not ready | `~/.local/share/clipshot/bin/llama-server --version`; port conflict; check journal |
+
+Never include clipboard contents in a report or log.

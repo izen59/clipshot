@@ -1,0 +1,175 @@
+# Platform notes (GNOME 50 / Wayland)
+
+What was verified on the target machine, what came from reading upstream code, and what still
+needs a live spike.
+
+## Verified environment
+
+| Item | Value |
+|---|---|
+| OS | Ubuntu 26.04.1 LTS |
+| Kernel | 7.0.0-44-generic |
+| Session | Wayland |
+| Desktop | ubuntu:GNOME |
+| GNOME Shell | 50.1 |
+| GJS | 1.88.0 |
+| GTK / libadwaita | 4.22.4 / 1.9.1 |
+| Rust | 1.100.0 |
+| ONNX Runtime runtime | 1.23.2 (`libonnxruntime.so.1.23`) |
+| llama.cpp tested | b12994 (1.1.1-dev), prebuilt Ubuntu x64 |
+
+Reproduce:
+
+```bash
+gnome-shell --version
+gjs --version
+pkg-config --modversion gtk4 libadwaita-1
+rustc --version
+```
+
+## Screenshot D-Bus is blocked for normal clients
+
+Tested directly:
+
+```bash
+gdbus call --session --dest org.gnome.Shell.Screenshot \
+  --object-path /org/gnome/Shell/Screenshot \
+  --method org.gnome.Shell.Screenshot.Screenshot false false /tmp/probe.png
+# Error: GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: Screenshot is not allowed
+```
+
+Shell 50's `screenshot.js` constructs a `DBusSenderChecker` with only:
+
+- `org.gnome.SettingsDaemon.MediaKeys`
+- `org.freedesktop.impl.portal.desktop.gnome`
+
+An extension's Gio call uses the shell's unique bus name, which is not in that allowlist.
+Therefore `ScreenshotArea`/`SelectArea` **over D-Bus is denied even from the extension**.
+This is why capture uses the `Shell.Screenshot` GObject in-process and the portal as fallback.
+
+## Screenshot GObject API (verified locally)
+
+GJS introspection against the installed typelib:
+
+```text
+Shell.Screenshot.screenshot        function
+Shell.Screenshot.screenshot_area   function
+Shell.Screenshot.screenshot_window function
+```
+
+Semantics:
+
+- `screenshot(include_cursor, stream)` — whole desktop.
+- `screenshot_area(x, y, w, h, stream)` — area; expect physical stage pixels.
+- `screenshot_window(include_frame, include_cursor, stream)` — focused window.
+
+The shell's own DBus service scales logical coordinates by
+`St.ThemeContext.get_for_stage(global.stage).scale_factor` before `screenshot_area`, and
+unscales `SelectArea` output. Our in-process code uses `SelectArea` directly, so do **not**
+apply the scale factor twice.
+
+## Clipboard selection API (verified locally)
+
+```text
+Meta.Display.get_selection                 function
+Meta.Selection.get_mimetypes               function
+Meta.Selection.transfer_async              function
+Meta.Selection.transfer_finish             function
+Meta.Selection.set_owner                   function
+Meta.SelectionSourceMemory.new             function
+Meta.SelectionType: SELECTION_PRIMARY, SELECTION_CLIPBOARD, SELECTION_DND
+```
+
+`global.display.get_selection().connect('owner-changed', (selection, type) => …)` is the
+supported-in-practice extension route. `Meta.Selection` is a private Mutter class, but it is
+exposed in the typelib and used by GNOME Clipboard History (declares Shell 48–51) and CopyQ's
+extension (45–50).
+
+Mutter emits `owner-changed` when `meta_selection_set_owner` receives a different source
+object. On Wayland each copy creates a new data source, so repeated copies in the same app
+trigger it. XWayland/same-source updates may not; the app refreshes the clipboard when the
+popup opens as a safety net.
+
+## Global hotkeys
+
+Verified via the shipped Tiling Assistant extension and `Main.wm.addKeybinding`:
+
+```js
+Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+  Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, handler);
+```
+
+Default shortcuts are free on this install: `Super+Shift+S/W/F/M/V`. `Super+V` is already the
+message tray. GNOME's `Print` and `Shift+Print` are left untouched.
+
+## Extension lifecycle
+
+GNOME only scans extension directories at session start. A newly installed extension is not in
+`Main.extensionManager` and `gnome-extensions enable` cannot load it until the next login.
+`scripts/install.sh` enables it, but **one logout/login is required on Wayland**.
+
+For quick API experiments without reinstalling, use Looking Glass (`Alt+F2`, `lg`) or a nested
+shell. Do not implement hot-reload machinery in the product.
+
+## Portal fallback (source-only, validate in S3)
+
+From Flameshot's `screengrabber.cpp`:
+
+- call `org.freedesktop.portal.Screenshot.Screenshot(parent_window, options)`;
+- subscribe to `org.freedesktop.portal.Request.Response` before the call;
+- unique `handle_token`; 15 s timeout; remove the returned file after loading;
+- GNOME >= 46 rejects an empty parent string; pass `wayland:` (empty Wayland handle).
+
+Gradia (`image_loaders.py`) uses libportal's interactive screenshot, hides its window and waits
+150 ms before calling, then trashes the returned file. Those are the behaviours to copy.
+
+The portal cannot capture an arbitrary window; window/monitor modes must use the extension.
+
+## Clipboard/paste on GNOME Wayland
+
+- Normal clients cannot read the clipboard while unfocused; this is why the extension exists.
+- Setting the clipboard from a normal client requires a visible window on GNOME (Flameshot
+  keeps its capture window alive until the transfer completes). The extension avoids this.
+- Paste injection uses `Clutter.VirtualInputDevice`:
+  - create with `global.stage.context.get_backend().get_default_seat()
+    .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE)`;
+  - `notify_keyval(timestamp, keyval, state)` or `notify_key(keycode, state)`;
+  - timestamps are microseconds: `Clutter.get_current_event_time() * 1000`.
+
+GCH uses Shift+Insert keycodes (42/110); Pano uses Ctrl+V keyvals. Both must be measured at M2.
+
+## ONNX Runtime
+
+- `ort` defaults to downloading ORT 1.31. The repo uses `default-features = false`,
+  `load-dynamic`, `api-23` so it loads the installed 1.23 library.
+- `main.rs` sets `ORT_DYLIB_PATH=/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23` if unset.
+- `libonnxruntime-dev` is not required.
+
+## llama.cpp
+
+- b12994 prebuilt runs on this machine and contains `gemma-embedding2`, `qwen35`, `qwen3vl`.
+- The tarball is fetched to `~/.local/share/clipshot/llama/b12994`; a wrapper in
+  `~/.local/share/clipshot/bin/llama-server` sets `LD_LIBRARY_PATH`.
+- `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
+  (OCR text is embedded, mmproj skipped).
+
+## HiDPI and multi-monitor
+
+- `Meta.Display.get_current_monitor`, `get_monitor_geometry`, `get_monitor_index_for_rect`,
+  `get_monitor_scale` are available.
+- Region selection is in stage coordinates; screen capture is whole-desktop by default;
+  monitor capture uses the current monitor geometry.
+- Verify 1×/1.5×/2× and mixed-scale monitors in S3. Do not assume a single global scale for
+  per-monitor fractional scaling without testing.
+
+## Reference projects
+
+Read for design only; not installed or executed here:
+
+- Flameshot — portal full-screen capture + Qt overlay, GNOME parent-window and clipboard quirks.
+- Gradia — libportal interactive screenshot, temp copy + trash original; Tesseract OCR.
+- GNOME Clipboard History (MIT) — owner-changed, Shift+Insert, debounce, KDE password hint.
+- CopyQ (GPL-3) — GNOME extension exposing a pull-based clipboard D-Bus service.
+- GPaste Integration — old (Shell 3.16); UX inspiration only.
+
+Do not copy GPL code into this project; implement protocols independently.

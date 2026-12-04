@@ -1,0 +1,382 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+
+use crate::search;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS items (
+    id         INTEGER PRIMARY KEY,
+    ts         INTEGER NOT NULL,
+    source_app TEXT,
+    kind       TEXT NOT NULL CHECK (kind IN ('text', 'image')),
+    text       TEXT,
+    thumb      BLOB,
+    sha256     TEXT NOT NULL UNIQUE,
+    pinned     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS items_ts_idx ON items (ts DESC);
+CREATE INDEX IF NOT EXISTS items_pinned_ts_idx ON items (pinned DESC, ts DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+    text,
+    content='items',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS vectors (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    vec     BLOB NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts (items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF text ON items BEGIN
+    INSERT INTO items_fts (items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
+END;
+
+PRAGMA user_version = 1;
+"#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub id: i64,
+    pub ts: i64,
+    pub source_app: Option<String>,
+    pub kind: String,
+    pub text: Option<String>,
+    pub pinned: bool,
+}
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating database directory {}", parent.display()))?;
+        }
+
+        let conn = Connection::open(path)
+            .with_context(|| format!("opening database {}", path.display()))?;
+
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
+
+        Self::from_connection(conn)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self> {
+        // WAL is ignored for in-memory databases; it must not become a fatal error.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch(SCHEMA)
+            .context("migrating database schema")?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow!("database mutex poisoned"))
+    }
+
+    pub fn insert_text(&self, text: &str, source_app: Option<&str>) -> Result<(i64, bool)> {
+        let hash = sha256_hex(text.as_bytes());
+        self.upsert(now_ms(), source_app, "text", Some(text), None, &hash)
+    }
+
+    pub fn insert_image(
+        &self,
+        sha256: &str,
+        thumb: Option<&[u8]>,
+        text: Option<&str>,
+        source_app: Option<&str>,
+    ) -> Result<(i64, bool)> {
+        self.upsert(now_ms(), source_app, "image", text, thumb, sha256)
+    }
+
+    fn upsert(
+        &self,
+        ts: i64,
+        source_app: Option<&str>,
+        kind: &str,
+        text: Option<&str>,
+        thumb: Option<&[u8]>,
+        sha256: &str,
+    ) -> Result<(i64, bool)> {
+        let conn = self.connection()?;
+
+        conn.execute(
+            "INSERT OR IGNORE INTO items (ts, source_app, kind, text, thumb, sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![ts, source_app, kind, text, thumb, sha256],
+        )?;
+        let inserted = conn.changes() == 1;
+
+        let id: i64 = conn.query_row(
+            "SELECT id FROM items WHERE sha256 = ?1",
+            params![sha256],
+            |row| row.get(0),
+        )?;
+
+        if !inserted {
+            conn.execute(
+                "UPDATE items SET ts = ?1, source_app = ?2 WHERE id = ?3",
+                params![ts, source_app, id],
+            )?;
+        }
+
+        Ok((id, inserted))
+    }
+
+    pub fn recent(&self, limit: u32) -> Result<Vec<Item>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, source_app, kind, text, pinned
+             FROM items
+             ORDER BY pinned DESC, ts DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], row_to_item)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn search_fts(&self, query: &str, limit: u32) -> Result<Vec<Item>> {
+        let Some(query) = search::fts_query(query) else {
+            return self.recent(limit);
+        };
+
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned
+             FROM items_fts
+             JOIN items i ON i.id = items_fts.rowid
+             WHERE items_fts MATCH ?1
+             ORDER BY bm25(items_fts), i.pinned DESC, i.ts DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![query, limit], row_to_item)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn get_text(&self, id: i64) -> Result<Option<String>> {
+        let conn = self.connection()?;
+        let text = conn
+            .query_row("SELECT text FROM items WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(text)
+    }
+
+    pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute(
+            "UPDATE items SET pinned = ?1 WHERE id = ?2",
+            params![i64::from(pinned), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget(&self, id: i64) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute("DELETE FROM items WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn count(&self) -> Result<i64> {
+        let conn = self.connection()?;
+        Ok(conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))?)
+    }
+
+    pub fn set_vector(&self, id: i64, vector: &[f32]) -> Result<()> {
+        let bytes: Vec<u8> = vector
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let conn = self.connection()?;
+        conn.execute(
+            "INSERT INTO vectors (item_id, vec) VALUES (?1, ?2)
+             ON CONFLICT(item_id) DO UPDATE SET vec = excluded.vec",
+            params![id, bytes],
+        )?;
+        Ok(())
+    }
+}
+
+fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    Ok(Item {
+        id: row.get(0)?,
+        ts: row.get(1)?,
+        source_app: row.get(2)?,
+        kind: row.get(3)?,
+        text: row.get(4)?,
+        pinned: row.get::<_, i64>(5)? != 0,
+    })
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inserts_and_dedupes_text() {
+        let db = Db::open_in_memory().unwrap();
+        let (id1, new1) = db.insert_text("hello world", Some("app")).unwrap();
+        let (id2, new2) = db.insert_text("hello world", Some("other")).unwrap();
+
+        assert!(new1);
+        assert!(!new2);
+        assert_eq!(id1, id2);
+        assert_eq!(db.count().unwrap(), 1);
+        assert_eq!(
+            db.recent(10).unwrap()[0].source_app.as_deref(),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn recent_is_newest_first() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_text("first", None).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        db.insert_text("second", None).unwrap();
+
+        let items = db.recent(10).unwrap();
+        assert_eq!(items[0].text.as_deref(), Some("second"));
+        assert_eq!(items[1].text.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn searches_fts_with_prefixes() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_text("the quick brown fox", None).unwrap();
+        db.insert_text("unrelated entry", None).unwrap();
+
+        assert_eq!(
+            db.search_fts("quick", 10).unwrap()[0].text.as_deref(),
+            Some("the quick brown fox")
+        );
+        assert_eq!(db.search_fts("qui", 10).unwrap().len(), 1);
+        assert_eq!(db.search_fts("", 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn forget_removes_fts_and_vectors() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db.insert_text("forget me", None).unwrap();
+        db.set_vector(id, &[0.1, 0.2]).unwrap();
+        assert_eq!(db.count().unwrap(), 1);
+        db.forget(id).unwrap();
+        assert_eq!(db.count().unwrap(), 0);
+        assert!(db.search_fts("forget", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pin_orders_first() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db.insert_text("pinned", None).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        db.insert_text("newer", None).unwrap();
+        db.set_pinned(id, true).unwrap();
+        assert_eq!(db.recent(10).unwrap()[0].text.as_deref(), Some("pinned"));
+    }
+
+    #[test]
+    fn images_dedupe_by_hash() {
+        let db = Db::open_in_memory().unwrap();
+        let (id1, new1) = db
+            .insert_image("abc", Some(b"thumb"), Some("text"), None)
+            .unwrap();
+        let (id2, new2) = db
+            .insert_image("abc", Some(b"thumb"), Some("text"), None)
+            .unwrap();
+        assert!(new1);
+        assert!(!new2);
+        assert_eq!(id1, id2);
+        assert_eq!(db.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn search_handles_quotes_and_punctuation() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_text("it's a test", None).unwrap();
+        assert_eq!(db.search_fts("it's", 10).unwrap().len(), 1);
+        // Punctuation-only input falls back to recent instead of raising an FTS error.
+        assert_eq!(db.search_fts("\"*", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn opens_file_with_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "clipshot-db-test-{}-{}.db",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        {
+            let db = Db::open(&path).unwrap();
+            db.insert_text("private", None).unwrap();
+        }
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+}

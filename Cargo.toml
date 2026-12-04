@@ -1,0 +1,49 @@
+[package]
+name = "clipshot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "GNOME Wayland clipboard history with OCR and semantic search"
+
+# License intentionally omitted until the owner chooses one.
+# Do not add a license field or LICENSE file without asking.
+
+[lib]
+name = "clipshot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "clipshot"
+path = "src/main.rs"
+required-features = ["gui"]
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk", "dep:adw"]
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional = true }
+
+zbus = { version = "5.13", default-features = false, features = ["tokio"] }
+rusqlite = { version = "0.32", features = ["bundled", "blob", "functions"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+# Load the system libonnxruntime at runtime (1.23 is installed on this machine).
+# No build-time download, no libonnxruntime-dev requirement.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
+
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+regex = "1"
+anyhow = "1"
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

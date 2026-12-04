@@ -1,0 +1,15 @@
+/target
+/models/*
+!/models/README.md
+*.gguf
+*.onnx
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.DS_Store
+extension/schemas/gschemas.compiled
+*.zip
+*.tar.gz
+*.part
