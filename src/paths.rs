@@ -103,6 +103,12 @@ impl Paths {
         self.data_dir.join("bin/llama-server")
     }
 
+    /// Manager-owned copies of clipboard images. The database never holds the
+    /// bytes; this directory is the canonical full-resolution store.
+    pub fn images_dir(&self) -> PathBuf {
+        self.data_dir.join("images")
+    }
+
     pub fn screenshots_dir(&self) -> PathBuf {
         let pictures = env::var_os("XDG_PICTURES_DIR")
             .map(PathBuf::from)

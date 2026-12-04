@@ -65,6 +65,13 @@ pub struct Item {
     pub pinned: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRow {
+    pub id: i64,
+    pub path: Option<String>,
+    pub pinned: bool,
+}
+
 impl Item {
     /// Text shown in the history window. Image rows keep OCR text for FTS and
     /// semantic search, but the manager must never display it.
@@ -176,9 +183,11 @@ impl Db {
         )?;
 
         if !inserted {
+            // Refreshing a duplicate should repair a stale path (for example an
+            // old Pictures path) but never erase a stored one.
             conn.execute(
-                "UPDATE items SET ts = ?1, source_app = ?2 WHERE id = ?3",
-                params![ts, source_app, id],
+                "UPDATE items SET ts = ?1, source_app = ?2, path = COALESCE(?3, path) WHERE id = ?4",
+                params![ts, source_app, path, id],
             )?;
         }
 
@@ -237,10 +246,34 @@ impl Db {
         Ok(())
     }
 
-    pub fn forget(&self, id: i64) -> Result<()> {
+    /// Delete one row and its FTS/vector children. Returns the stored image path
+    /// so the caller can remove a manager-owned copy (never a Pictures file).
+    pub fn forget(&self, id: i64) -> Result<Option<String>> {
         let conn = self.connection()?;
+        let path = conn
+            .query_row("SELECT path FROM items WHERE id = ?1", params![id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten();
         conn.execute("DELETE FROM items WHERE id = ?1", params![id])?;
-        Ok(())
+        Ok(path)
+    }
+
+    /// Oldest-first image rows for retention pruning.
+    pub fn image_rows(&self) -> Result<Vec<ImageRow>> {
+        let conn = self.connection()?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, pinned FROM items WHERE kind = 'image' ORDER BY ts ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ImageRow {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                pinned: row.get::<_, i64>(2)? != 0,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     pub fn count(&self) -> Result<i64> {
@@ -548,5 +581,24 @@ mod tests {
 
         item.text = None;
         assert_eq!(item.display_text(), "[empty]");
+    }
+
+    #[test]
+    fn forget_returns_image_path_and_duplicate_refreshes_it() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image("abc", Some(b"thumb"), None, None, Some("/old.png"))
+            .unwrap();
+        let (again, new) = db
+            .insert_image("abc", Some(b"thumb"), None, None, Some("/new.png"))
+            .unwrap();
+        assert_eq!(again, id);
+        assert!(!new);
+        assert_eq!(
+            db.items_by_ids(&[id]).unwrap()[0].path.as_deref(),
+            Some("/new.png")
+        );
+        assert_eq!(db.forget(id).unwrap().as_deref(), Some("/new.png"));
+        assert!(db.items_by_ids(&[id]).unwrap().is_empty());
     }
 }

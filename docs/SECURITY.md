@@ -41,14 +41,20 @@ secrets.
 ## What is stored
 
 - Text entries: the text, source app, timestamp, SHA-256.
-- Image entries: a downscaled thumbnail (WebP), local file path, screenshot OCR text, source
-  app, timestamp, SHA-256. The OCR text exists for search only and is never displayed by the
-  manager. The full original is **not** stored in SQLite.
-- Screenshot actions save the full PNG to `$XDG_PICTURES_DIR/clipshot` (file `0600`), because
-  the owner explicitly asked for local screenshots. OCR-only actions never save an image.
+- Image entries: a downscaled thumbnail (WebP), manager-owned full-resolution path, OCR text,
+  source app, timestamp, SHA-256. The OCR text exists for search only and is never displayed by
+  the manager. Image bytes are **not** stored in SQLite.
+- The manager writes a full-resolution PNG to `$XDG_DATA_HOME/clipshot/images/<sha256>.png`
+  (file `0600`, directory `0700`). A clipshot screenshot is hardlinked to its
+  `~/Pictures/clipshot` file when possible, so deleting or moving either path leaves the other.
+  Other applications' copied images are written only to app data.
+- Screenshot actions save the user-visible PNG to `$XDG_PICTURES_DIR/clipshot` (file `0600`).
+  OCR-only actions never save an image.
+- Unpinned image history is capped at 500 rows / 2 GiB and pruned oldest-first. `Forget` deletes
+  the manager copy and the database row; it never deletes a Pictures file.
 - The portal fallback's temporary file is deleted after reading.
-- Vectors: 256 little-endian f32 values per item (S4). Screenshot vectors are image embeddings
-  from the pinned EmbeddingGemma-2 projector; if it is absent, the hidden OCR text is embedded
+- Vectors: 256 little-endian f32 values per item (S4). Image vectors are image embeddings from
+  the pinned EmbeddingGemma-2 projector; if it is absent, the hidden OCR text is embedded
   instead. The OCR text is never logged or shown in the UI.
 
 ## At rest

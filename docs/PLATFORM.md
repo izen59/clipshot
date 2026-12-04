@@ -129,8 +129,8 @@ dbus-run-session -- gnome-shell --headless --wayland \
 
 `scripts/dev-nested.sh` wraps this: private D-Bus session, private Wayland display, current
 extension copied into the normal extensions dir, clipshot started with temp
-`XDG_DATA_HOME`/`XDG_CONFIG_HOME` and the real models, then screen/window capture + OCR with
-PASS/FAIL. It also starts `gnome-text-editor` with a fixture so OCR content can be checked
+`XDG_DATA_HOME`/`XDG_CONFIG_HOME` and the real models, then screen/window capture, clipboard
+ingestion and OCR with PASS/FAIL. It also starts `gnome-text-editor` with a fixture so OCR content can be checked
 without printing clipboard contents.
 
 Verified in the harness: screen capture 198 KB, window capture 24 KB, OCR ~0.2–0.4 s, both
@@ -200,16 +200,20 @@ Verified with the Unsloth pair on llama.cpp b12994, solid red/blue 64×64 PNGs:
   sub-second.
 
 The llama-server command uses `--mmproj` with `--ctx-size/--batch-size/--ubatch-size 4096`.
-Without the projector, image input returns `500 image input is not supported`; screenshot rows
-then fall back to OCR-text vectors.
+Without the projector, image input returns `500 image input is not supported`; image rows then
+fall back to OCR-text vectors.
 
-## Screenshot vs OCR
+## Screenshot tool vs clipboard manager
 
-- Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`), copy
-  `image/png` through `St.Clipboard.set_content`, store a thumbnail + path + OCR text. The OCR
-  text is search-only; the history window always shows `[image]` for image rows.
+- Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`) and copy
+  `image/png` through `St.Clipboard.set_content`. Nothing else.
+- `SetClipboardImage` must not suppress `owner-changed`; the manager needs the notification.
+  `_ignoreUntil` stays for `SetClipboardText`/`Paste` only.
+- Clipboard manager: pull formats/data, ingest text or image. Images get a full-resolution copy
+  at `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (`0600`), hardlinked from the Pictures file
+  when the hash matches, plus a WebP thumbnail, hidden OCR text and an image vector.
 - OCR region: selection → text only → clipboard text + text history row; no image file.
-- The history window shows stored thumbnails and opens a full-image preview from the saved path.
+- The history window shows thumbnails and opens a full-image preview from the managed path.
 
 ## Embedder measured on this machine
 

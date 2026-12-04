@@ -125,6 +125,14 @@ saved="$(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' 2>/dev/null | w
 echo "$saved file(s)"
 [ "$saved" -ge 2 ] || fail "expected two saved screenshot files"
 
+echo "--- manager-owned image copies"
+managed_dir="$DATA/clipshot/images"
+managed="$(find "$managed_dir" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)"
+echo "$managed full-resolution copy/copies"
+[ "$managed" -ge 2 ] || fail "manager did not keep full-resolution image copies"
+indexed="$(sqlite3 "$DATA/clipshot/clip.db" "select count(*) from items where kind='image' and path like '$managed_dir/%';")"
+[ "$indexed" -ge 2 ] || fail "image rows do not point at manager-owned copies"
+
 echo "--- clipboard image formats"
 gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
     --method org.clipshot.Shell.GetClipboardFormats | grep -q image/png \
@@ -175,6 +183,7 @@ for _ in $(seq 1 20); do
     sleep 0.1
 done
 [ "$pinned" = "1" ] || fail "pin did not persist"
+managed_path="$(sqlite3 "$DATA/clipshot/clip.db" "select path from items where id=$id;")"
 busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Forget s "$id"
 for _ in $(seq 1 20); do
     remaining="$(sqlite3 "$DATA/clipshot/clip.db" "select count(*) from items where id=$id;")"
@@ -182,6 +191,9 @@ for _ in $(seq 1 20); do
     sleep 0.1
 done
 [ "$remaining" = "0" ] || fail "forget did not delete item"
+if [ -n "$managed_path" ] && [ -e "$managed_path" ]; then
+    fail "forget did not remove the manager-owned image copy"
+fi
 
 echo "--- app log"
 grep 'clipshot:' "$TMP/app.log" | tail -25 || true
@@ -193,8 +205,11 @@ echo "--- stored rows (lengths only)"
 sqlite3 "$DATA/clipshot/clip.db" \
     'select id, kind, length(thumb), length(text) from items order by ts asc;'
 
-if ! grep -q 'stored screenshot' "$TMP/app.log"; then
-    fail "no capture was stored; see $TMP/app.log and $TMP/shell.log"
+if ! grep -q 'screenshot copied' "$TMP/app.log"; then
+    fail "screenshot tool did not copy the image; see $TMP/app.log"
+fi
+if ! grep -q 'stored clipboard image' "$TMP/app.log"; then
+    fail "clipboard manager did not ingest the copied image; see $TMP/app.log"
 fi
 if ! grep -q 'bytes=0' "$TMP/app.log" && ! grep -q 'capture screen produced' "$TMP/shell.log"; then
     fail "screen capture did not produce bytes"
@@ -203,5 +218,5 @@ if [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind=
     fail "no image row stored"
 fi
 
-echo "PASS: nested screenshot/embedding harness"
+echo "PASS: nested screenshot/clipboard harness"
 echo "artifacts: $TMP"

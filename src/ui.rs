@@ -131,7 +131,7 @@ pub fn build(
         let generation = generation.clone();
         forget.connect_clicked(move |_| {
             if let Some(item) = selected_item(&list, &items) {
-                if let Err(error) = db.forget(item.id) {
+                if let Err(error) = handle.forget(item.id) {
                     eprintln!("clipshot: forget failed: {error}");
                     return;
                 }
@@ -286,7 +286,7 @@ pub fn build(
                 }
                 UiCommand::Forget(id) => {
                     if let Ok(id) = id.parse::<i64>() {
-                        if let Err(error) = db_for_commands.forget(id) {
+                        if let Err(error) = handle_for_commands.forget(id) {
                             eprintln!("clipshot: forget failed: {error}");
                         }
                     }

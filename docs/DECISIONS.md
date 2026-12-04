@@ -124,15 +124,17 @@ desktop activation is not used.
 
 ## ADR-010 — SQLite dedupe and retention
 
-**Decision:** SHA-256 unique; duplicate copies bump `ts`/`source_app`. FTS5 external content
-with explicit triggers. `Forget` deletes one `items` row; FTS trigger and FK cascade remove the
-index/vector. Image rows keep the thumb, local screenshot path and OCR text for search only;
-the full file lives in `~/Pictures/clipshot`, not SQLite. OCR actions are text-only. Text rows
-live forever.
+**Decision:** SHA-256 unique; duplicate copies bump `ts`/`source_app` and repair a stale `path`.
+FTS5 external content with explicit triggers. `Forget` deletes the row, FTS entry, vector and
+manager-owned image copy; it never deletes a `~/Pictures/clipshot` file. Image rows keep the
+thumb, manager-owned full-resolution path and OCR text for search only; bytes are never in
+SQLite. Text rows live forever. Unpinned image history is capped at 500 rows / 2 GiB and pruned
+oldest-first; pinned rows are exempt.
 
-**Consequences:** The "delete originals after 30 days" line in the brief is a no-op because no
-originals are retained. A future retention job only needs to consider unpinned rows if the
-policy changes.
+**Consequences:** The manager owns a durable, self-contained image history. Screenshots are
+hardlinked from `~/Pictures/clipshot` when possible, so keeping both costs no extra bytes on one
+filesystem; deleting either path leaves the other. A generic copied image is written under
+`$XDG_DATA_HOME/clipshot/images`. The cap bounds growth without losing pinned items.
 
 ## ADR-011 — Capture modes and coordinates
 
@@ -169,20 +171,22 @@ still possible, so the product must never log contents. See `docs/SECURITY.md`.
 
 **Decision:** No license field or LICENSE file until the owner chooses. Agents must not add one.
 
-## ADR-015 — Screenshots and OCR are separate actions
+## ADR-015 — Screenshot tool and clipboard manager are separate
 
-**Context:** The initial brief treated every capture as OCR. The owner wants real screenshots
-(saved locally and on the clipboard) separate from OCR.
+**Context:** The initial implementation made screenshots insert their own history row. The owner
+wants three distinct tools: screenshot, OCR, clipboard manager. History must be a consequence of
+copying, not of the screenshot tool writing the database.
 
-**Decision:** Screenshot actions (`Super+Shift+S/W/F/M`) save a PNG to
-`$XDG_PICTURES_DIR/clipshot`, copy image/png to the clipboard, and create an image item with a
-thumbnail and local path. Screenshots are OCR'd to index their visible text for search, but the
-history window never displays that text (`[image]` only); they are also embedded for visual
-search. OCR is a single region action (`Super+Shift+O`) that copies the extracted text and
-creates a text-only item without saving an image.
+**Decision:** Screenshot actions (`Super+Shift+S/W/F/M`) only save a PNG to
+`$XDG_PICTURES_DIR/clipshot` and copy image/png to the clipboard. The extension reports the
+clipboard change and the clipboard manager ingests it like any other copied image: manager-owned
+full-resolution copy, thumbnail, hidden OCR text, image vector, history row. OCR is a single
+region action (`Super+Shift+O`) that copies text and creates a text-only item without saving an
+image.
 
-**Consequences:** The original screenshot lives on disk (0600) and its path in SQLite; the
-database never holds the full image. The history window renders thumbnails and opens a
-full-image preview from the saved path. Screenshots have two indexes — FTS over the hidden OCR
-text and an image vector — and `embed_image` falls back to the OCR-text vector if the projector
-is unavailable.
+**Consequences:** The screenshot tool cannot create history if the manager is paused, if the
+clipboard copy fails, or if the extension is not loaded. The manager sees any application's
+copied image, not just clipshot's. Screenshot files remain user-visible in Pictures; the manager
+keeps a hardlinked/full-resolution copy so history survives moving or deleting them. The database
+never holds image bytes. Screenshots have two search indexes — FTS over hidden OCR text and an
+image vector — and `embed_image` falls back to the OCR-text vector if the projector is missing.

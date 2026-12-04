@@ -369,7 +369,8 @@ class ClipboardService {
     if (methodName === 'SetClipboardImage') {
       const [data] = parameters.deepUnpack();
       const bytes = Uint8Array.from(data);
-      this._ignoreUntil = Date.now() + 1_000;
+      // Do NOT ignore owner-changed: the clipboard manager must observe this
+      // image and create the history row. The screenshot tool only saves/copies.
       St.Clipboard.get_default().set_content(
         St.ClipboardType.CLIPBOARD,
         'image/png',

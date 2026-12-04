@@ -20,12 +20,17 @@ Operational contract for anyone (human or agent) changing clipshot.
 - **The extension is the only clipboard/hotkey/capture/paste authority.** Do not try to read
   the clipboard from Rust while another app is focused.
 - **No polling for clipboard changes.** Use `Meta.Selection` `owner-changed`.
-- **Screenshot vs OCR are separate.** Screenshot actions save a PNG to
-  `$XDG_PICTURES_DIR/clipshot`, copy the image to the clipboard and store an image row with a
-  thumbnail and path. Screenshot OCR text is stored **for search only** and must never be shown
-  in the history window; screenshots are also embedded with EmbeddingGemma. OCR actions never
-  save or store an image; they store text only. The database never holds the full original,
-  only the local path and thumb.
+- **Three separate tools, one process.** Screenshot actions only save a PNG to
+  `$XDG_PICTURES_DIR/clipshot` and copy it to the clipboard. They must not insert history rows,
+  OCR, or embed. The clipboard manager observes every clipboard change and owns history: it
+  ingests text and images, OCRs images for search only, and embeds them. Never display image OCR
+  text in the manager. The database never holds image bytes: only a thumbnail, the managed path,
+  OCR text and a vector. OCR actions save no image.
+- **Images are manager-owned.** A copied image gets a full-resolution copy at
+  `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (`0600`); hardlink a matching
+  `~/Pictures/clipshot` screenshot instead of copying bytes. Unpinned image history is capped at
+  500 rows / 2 GiB and pruned oldest-first. `Forget` deletes the manager copy only, never the
+  user's Pictures file.
 - **Never log clipboard or OCR contents.** Log IDs, counts, paths, reasons, timings only.
 - **Do not add dependencies without asking.** Current approved additions: `regex`.
   `relm4` was intentionally removed in favour of plain `gtk4-rs`.
@@ -167,6 +172,9 @@ Never move large images through JSON; D-Bus `ay` is fine.
   with `Failed to launch devkit`; the headless harness is the supported dev loop here.
 - `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
   `load-dynamic`, `api-23` to use the installed 1.23.
+- The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
+  manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
+  their self-write suppression.
 - Use the **Unsloth** `mmproj-Q8_0.gguf` (`gemma4v`, projection_dim 512) with the Unsloth text
   Q8. The current official `ggml-org/embeddinggemma-2-GGUF` `main` projector is a mis-uploaded
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official

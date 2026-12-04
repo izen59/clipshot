@@ -148,16 +148,17 @@ cargo build --release --features gui
 ./scripts/dev-nested.sh
 ```
 
-Expected: `PASS: nested screenshot/embedding harness`, two saved PNGs, clipboard image PASS,
-two screenshot rows with OCR text, one image vector per screenshot, and
-`Search("port already in use")` returning a screenshot row. The script prints its temp artifact
-directory. `Item::display_text` is unit-tested to render image rows as `[image]` even when OCR
-text is present, so the manager never displays it.
+Expected: `PASS: nested screenshot/clipboard harness`, two saved Pictures PNGs, two
+manager-owned copies under `$XDG_DATA_HOME/clipshot/images`, clipboard image PASS, two image
+rows with OCR text, one image vector per image, `Search("port already in use")` returning a
+screenshot row, and `Forget` removing the manager copy while leaving the Pictures file. The
+script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
+rows as `[image]` even when OCR text is present, so the manager never displays it.
 
-Screenshots OCR their content for indexing, but the history window only shows `[image]`.
-`OcrRegion` shares the detector/recognizer and filters low-confidence/single-glyph lines. If
-OCR text is noisy, raise `MIN_REC_CONFIDENCE` or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the
-probe.
+Screenshot actions themselves perform no OCR. The clipboard manager OCRs the copied image for
+indexing and the history window only shows `[image]`. `OcrRegion` shares the detector/recognizer
+and filters low-confidence/single-glyph lines. If OCR text is noisy, raise `MIN_REC_CONFIDENCE`
+or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the probe.
 
 Real-session checks:
 
@@ -175,18 +176,27 @@ Capture checks:
    - the selection overlay appears;
    - the clipboard contains `image/png` (paste the image into a document);
    - a PNG appears in `~/Pictures/clipshot`;
-   - a new image item appears with a thumbnail and path, showing `[image]` — the OCR text is
-     stored for search but must not be visible;
-   - the thumbnail is visible in the list and clicking it opens a preview;
+   - only after the clipboard notification, a new image item appears with a thumbnail and a
+     manager-owned path under `~/.local/share/clipshot/images`, showing `[image]` — the OCR
+     text is stored for search but must not be visible;
+   - the thumbnail is visible in the list and clicking it opens the full-resolution preview;
+   - deleting or renaming the Pictures PNG does not break the preview (hardlinked copy);
+   - `Forget` removes the manager copy but leaves `~/Pictures/clipshot` alone;
    - focus returns to the app you were in.
-2. OCR region: `Super+Shift+O`, drag around a paragraph.
+2. Non-screenshot image: copy an image in Firefox/Nautilus. A manager row appears with no
+   Pictures file, and its full-resolution copy is under `~/.local/share/clipshot/images`.
+3. OCR region: `Super+Shift+O`, drag around a paragraph.
    - the clipboard contains the text;
    - a text-only history row is created;
    - no image file and no thumbnail are added.
-3. Screenshot window: focus a text window, `Super+Shift+W`; the saved PNG is the window, not
+4. Screenshot window: focus a text window, `Super+Shift+W`; the saved PNG is the window, not
    the desktop; the thumbnail/preview matches.
-4. Screenshot screen/monitor: `Super+Shift+F` / `M`; saved PNG matches the chosen scope.
-5. Disable the extension, restart the app, try region capture.
+5. Screenshot screen/monitor: `Super+Shift+F` / `M`; saved PNG matches the chosen scope.
+6. Disable the extension, restart the app, try region capture.
+
+After changing `extension.js`, log out/in once: Wayland caches extension modules. Until then
+`SetClipboardImage` from the old module suppresses `owner-changed`, so screenshots are saved and
+copied but no history row is created.
    - portal interactive fallback appears;
    - after capture, the portal file is deleted;
    - window/monitor modes report a clear error.

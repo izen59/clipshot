@@ -119,12 +119,23 @@ The portal fallback must pass parent window `wayland:` (GNOME >= 46 rejects an e
 subscribe to `org.freedesktop.portal.Request.Response` before calling, use a unique
 `handle_token`, time out after 15 s, load the returned URI, then delete the portal file.
 
-Screenshot actions (region/window/screen/monitor):
-hash → save full PNG to `$XDG_PICTURES_DIR/clipshot` → downscaled thumb → OCR text (index only)
-→ insert image item with `thumb`, local `path` and text → FTS → copy the image to the clipboard
-via `SetClipboardImage` → embed the image through the pinned projector (OCR text is the
-fail-soft vector fallback) → refresh the window. `Item::display_text` renders image rows as
-`[image]`, so the history window never shows the OCR text.
+Screenshot tool (region/window/screen/monitor):
+capture PNG → save it to `$XDG_PICTURES_DIR/clipshot` (`0600`) → copy `image/png` through
+`SetClipboardImage`. **No database, OCR or embedding work happens here.** The extension must
+not suppress `owner-changed` for this copy.
+
+Clipboard manager:
+`owner-changed` → `NotifyClipboardChanged` → `GetClipboardFormats`/`GetClipboardData` → text or
+image. Images win over text representations. For an image:
+
+1. normalize to PNG, SHA-256, dedupe;
+2. ensure `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (`0600`), hardlinking the matching
+   `~/Pictures/clipshot` file when the hash suffix matches (full hash verified), otherwise
+   writing the bytes;
+3. downscale a WebP thumbnail;
+4. OCR for FTS only (`Item::display_text` renders image rows as `[image]`);
+5. insert the row (thumb, managed path, OCR text, source, hash);
+6. embed the image (OCR text is the vector fallback), prune old unpinned images, refresh the UI.
 
 OCR actions use the same region overlay but stop at text: OCR → insert a text-only item →
 `SetClipboardText`. No image or thumbnail is saved/stored. Screenshots and OCR are deliberately
@@ -184,13 +195,15 @@ CREATE TABLE vectors (
 ```
 
 Triggers keep `items_fts` in sync on insert/delete/text update. Dedupe is by SHA-256: a
-duplicate copy bumps `ts` and `source_app` instead of inserting. `Forget` deletes one row;
-the FTS trigger and `ON DELETE CASCADE` remove the index and vector.
+duplicate copy bumps `ts`, `source_app` and repairs a missing/old `path` instead of inserting.
+`Forget` deletes the row, the FTS entry, the vector and the manager-owned image copy; FTS
+triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never deleted.
 
-Text rows live forever. Image rows keep the thumb, the local screenshot path and OCR text that
-is used only for search; the manager never displays it. Full PNGs live in
-`~/Pictures/clipshot`, never inside SQLite. OCR actions create no image at all. Pinned rows are
-exempt from any future retention job.
+Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
+used only for search; the manager never displays it. Full PNGs live under
+`$XDG_DATA_HOME/clipshot/images` (manager) and `~/Pictures/clipshot` (user-visible screenshot),
+never inside SQLite. Unpinned image history is capped at 500 rows / 2 GiB of managed files and
+pruned oldest-first; pinned rows are exempt. OCR actions create no image at all.
 
 ## Threading and lifecycle
 
@@ -207,7 +220,7 @@ exempt from any future retention job.
 | Missing | Behaviour |
 |---|---|
 | extension | app runs; history window works; capture via portal where possible; no clipboard/hotkeys |
-| OCR models | text clipboard/history/search still work; OCR action is unavailable; screenshots still save/copy/embed but lose keyword text |
+| OCR models | text clipboard/history/search still work; OCR action is unavailable; images still save/copy/embed but lose keyword text |
 | embedder/llama.cpp | FTS-only search; no semantic ranking |
 | VLM | table action absent; everything else works |
 | DB write error | log ID/error; never crash the UI |
