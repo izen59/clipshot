@@ -227,7 +227,19 @@ letters, check `REC_MAX_WIDTH` in `src/ocr.rs`; it must stay 3200, not 960.
 systemctl --user restart clipshot
 ```
 
-Expected: `llama-server` found, embedder found. Copy the string
+Expected: `llama-server` found, embedder found. Then confirm the GPU path:
+
+```bash
+~/.local/share/clipshot/bin/llama-server --list-devices | grep Vulkan
+journalctl --user -u clipshot -n 20 | grep 'embedding server'
+ps -C llama-server -o args= | grep -- '-ngl all'
+```
+
+On a GPU machine the journal says `embedding server on GPU (Vulkan)`, the device list includes
+a `Vulkan0` entry and the server has `-ngl all`. On a machine with no `/dev/dri/renderD*` the
+journal says `CPU` and the server has `-ngl 0`.
+
+Copy the string
 `Error: listen EADDRINUSE: address already in use 127.0.0.1:8080`, then search:
 
 ```bash

@@ -16,7 +16,7 @@ needs a live spike.
 | GTK / libadwaita | 4.22.4 / 1.9.1 |
 | Rust | 1.100.0 |
 | ONNX Runtime runtime | 1.23.2 (`libonnxruntime.so.1.23`) |
-| llama.cpp tested | b12994 (1.1.1-dev), prebuilt Ubuntu x64 |
+| llama.cpp tested | b12994 (1.1.1-dev), prebuilt Ubuntu Vulkan x64 |
 
 Reproduce:
 
@@ -175,10 +175,21 @@ test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses k
 
 ## llama.cpp
 
-- b12994 prebuilt runs on this machine and contains `gemma-embedding2`, `qwen35`, `qwen3vl`.
+- b12994 **Vulkan** prebuilt runs on this machine and contains `gemma-embedding2`, `qwen35`,
+  `qwen3vl`. The pinned archive is `llama-b12994-bin-ubuntu-vulkan-x64.tar.gz`
+  (`147b0ea4…`); the plain `ubuntu-x64` archive is CPU-only.
 - The tarball is fetched to `~/.local/share/clipshot/llama/b12994`; a wrapper in
   `~/.local/share/clipshot/bin/llama-server` sets `LD_LIBRARY_PATH`.
+- `src/infer.rs` passes `-ngl all` when `/dev/dri/renderD*` exists, otherwise `-ngl 0`. With no
+  usable GPU the Vulkan backend is skipped/fails soft and the CPU backend runs the model.
+  Verified with an invalid Vulkan ICD and with `libvulkan.so.1` hidden: the server still starts
+  and embeds on CPU.
+- On this machine `--list-devices` shows `Vulkan0: AMD Radeon RX 9060 XT (RADV GFX1200)` and
+  `Vulkan1: AMD Radeon Graphics (RADV RENOIR)`; the default main GPU is Vulkan0 (discrete).
 - `/v1/embeddings` handles both text and images; screenshots use the mmproj path below.
+- Measured here: warm text query ~30 ms, image embed ~0.26 s first / ~0.07 s warm on Vulkan;
+  CPU fallback image embed is ~3.2 s. The vision projector is offloaded by default
+  (`--mmproj-offload`).
 
 ## Image embeddings
 
@@ -196,8 +207,8 @@ Verified with the Unsloth pair on llama.cpp b12994, solid red/blue 64×64 PNGs:
 
 - cos(red image, blue image) = **0.891**
 - cos(red image, text "port already in use") = **0.604**
-- output 768-d, truncated to 256 + L2; first image embed ~3.2 s (vision encoder load), then
-  sub-second.
+- output 768-d, truncated to 256 + L2; image embed is ~3.2 s on CPU and ~0.26 s on the Vulkan
+  GPU.
 
 The llama-server command uses `--mmproj` with `--ctx-size/--batch-size/--ubatch-size 4096`.
 Without the projector, image input returns `500 image input is not supported`; image rows then
@@ -217,10 +228,11 @@ fall back to OCR-text vectors.
 
 ## Embedder measured on this machine
 
-Unsloth EmbeddingGemma-2 Q8, llama-server b12994, 4 threads:
+Unsloth EmbeddingGemma-2 Q8, llama-server b12994 Vulkan, 4 threads:
 
 - first `embed_document` (includes server start + 310 MB model load): **1.05 s**
-- warm query embed: **19 ms**
+- warm query embed: **19 ms CPU**, **~30 ms Vulkan**
+- image embed: **~0.26 s first / ~0.07 s warm Vulkan**, **~3.2 s CPU**
 - output 768-d, truncated to 256 and L2-normalized; norms 1.000000
 - doc/query cosine on the `EADDRINUSE` / “port already in use” pair: **0.807**
 - `cargo run --release --no-default-features --example embed_probe` reproduces it.

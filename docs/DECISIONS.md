@@ -74,8 +74,9 @@ choice, not v1.
 **Context:** Embeddings power semantic search; the VLM only turns table images into markdown.
 They are independent models. V1 should stay small.
 
-**Decision:** Ship EmbeddingGemma-2 Q8 (310 MB) + llama-server in v1. Defer VisionPsy2 850M
-q5_k_m-imat + mmproj (692 MB) and the table action to S5.
+**Decision:** Ship EmbeddingGemma-2 Q8 (310 MB) + llama-server in v1. Use the Vulkan build,
+pass `-ngl all` when `/dev/dri/renderD*` exists and `-ngl 0` otherwise; the archive also contains
+the CPU backend. Defer VisionPsy2 850M q5_k_m-imat + mmproj (692 MB) and the table action to S5.
 
 **Image vectors:** use Unsloth's projector (`gemma4v`, projection_dim 512, SHA `90e7b0…`) with
 the Unsloth text Q8. The current official `ggml-org` `main` projector is a mis-uploaded

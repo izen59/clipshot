@@ -97,11 +97,15 @@ projection_dim 1024 and no audio, and llama.cpp rejects it. The old official rev
 The VLM/table model is deferred (`./scripts/fetch-models.sh --vlm`). Models default to
 `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with `CLIPSHOT_MODEL_DIR`.
 
-llama.cpp b12994 (24 MB, required for semantic search) is fetched separately:
+llama.cpp b12994 (36 MB Vulkan build, required for semantic search) is fetched separately:
 
 ```bash
 ./scripts/fetch-llama.sh
 ```
+
+The Vulkan build uses the GPU by default (`-ngl all`) and keeps the CPU backend as fallback.
+On this machine it selects the discrete AMD GPU; on a machine with no DRM render node clipshot
+passes `-ngl 0` so the CPU is used.
 
 ## Install
 

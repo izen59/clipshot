@@ -191,6 +191,12 @@ impl Server {
             .context("creating llama-server log")?;
         let log_err = log.try_clone()?;
 
+        let gpu = gpu_present();
+        eprintln!(
+            "clipshot: embedding server on {}",
+            if gpu { "GPU (Vulkan)" } else { "CPU" }
+        );
+
         let mut command = Command::new(&binary);
         command.arg("-m").arg(&model).args([
             "--host",
@@ -206,6 +212,8 @@ impl Server {
             "4096",
             "--ubatch-size",
             "4096",
+            "-ngl",
+            if gpu { "all" } else { "0" },
             "--threads",
             "4",
             "--no-webui",
@@ -273,6 +281,19 @@ fn base64(data: &[u8]) -> String {
     }
 
     out
+}
+
+/// A DRM render node means a usable hardware GPU backend is likely present.
+/// Without one, keep all layers on the CPU so software Vulkan (llvmpipe) is not
+/// mistaken for a GPU.
+fn gpu_present() -> bool {
+    std::fs::read_dir("/dev/dri")
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        })
+        .unwrap_or(false)
 }
 
 fn free_port() -> Result<u16> {

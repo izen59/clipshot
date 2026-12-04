@@ -2,8 +2,10 @@
 set -euo pipefail
 
 LLAMA_BUILD="${LLAMA_BUILD:-b12994}"
-LLAMA_SHA="${LLAMA_SHA256:-ea00e343f1c68645d38dd42198cecb8139bc48c4c37f4156205cb87ab468b9fb}"
-ARCHIVE="llama-${LLAMA_BUILD}-bin-ubuntu-x64.tar.gz"
+# Vulkan build: uses the GPU by default and still contains the CPU backend for
+# machines without a usable GPU. The plain ubuntu-x64 archive is CPU-only.
+LLAMA_SHA="${LLAMA_SHA256:-147b0ea4283bd75a1bce2a09fba0d8668527765812426befdf0aca80efcc42c2}"
+ARCHIVE="llama-${LLAMA_BUILD}-bin-ubuntu-vulkan-x64.tar.gz"
 URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_BUILD}/${ARCHIVE}"
 
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/clipshot"
@@ -13,8 +15,9 @@ WRAPPER="$BIN_DIR/llama-server"
 
 mkdir -p "$BIN_DIR" "$DATA_DIR/llama"
 
-if [ -x "$WRAPPER" ] && "$WRAPPER" --version >/dev/null 2>&1 && [ "${LLAMA_FORCE:-0}" != 1 ]; then
-  echo "ok      llama-server already present at $WRAPPER"
+if [ -x "$WRAPPER" ] && "$WRAPPER" --version >/dev/null 2>&1 \
+    && [ -f "$DEST/libggml-vulkan.so" ] && [ "${LLAMA_FORCE:-0}" != 1 ]; then
+  echo "ok      llama-server (Vulkan) already present at $WRAPPER"
   "$WRAPPER" --version | head -1
   exit 0
 fi

@@ -45,7 +45,9 @@ Operational contract for anyone (human or agent) changing clipshot.
 - Ubuntu 26.04.1, GNOME Shell 50.1, Wayland, Rust 1.100.
 - GTK 4.22 / libadwaita 1.9 available; dev packages must be installed to build the GUI.
 - `libonnxruntime.so.1.23` is installed; `ort` uses `load-dynamic` + `api-23`.
-- llama.cpp b12994 prebuilt supports `gemma-embedding2` and `qwen35/qwen3vl`.
+- llama.cpp b12994 **Vulkan** prebuilt supports `gemma-embedding2` and `qwen35/qwen3vl`.
+  `-ngl all` is passed when `/dev/dri/renderD*` exists, otherwise `-ngl 0` (CPU); the Vulkan
+  archive still contains the CPU backend.
 - Shell screenshot D-Bus is access-denied to normal clients; see `docs/PLATFORM.md`.
 
 ## Repo map
@@ -172,6 +174,9 @@ Never move large images through JSON; D-Bus `ay` is fine.
   with `Failed to launch devkit`; the headless harness is the supported dev loop here.
 - `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
   `load-dynamic`, `api-23` to use the installed 1.23.
+- Do not switch `scripts/fetch-llama.sh` back to `llama-...-ubuntu-x64.tar.gz`; that archive is
+  CPU-only. The pinned Vulkan archive (`147b0ea4…`) includes the CPU backend, so it is safe on
+  machines without a GPU.
 - The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
   manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
   their self-write suppression.
