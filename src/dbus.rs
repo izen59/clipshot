@@ -1,10 +1,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::capture::CaptureMode;
 use crate::db::Db;
+use crate::secrets::SecretFilter;
 
 #[derive(Debug, Clone)]
 pub enum UiCommand {
@@ -20,15 +22,26 @@ pub enum UiCommand {
 pub struct AppHandle {
     tx: UnboundedSender<UiCommand>,
     db: Arc<Db>,
+    filter: Arc<SecretFilter>,
+    runtime: tokio::runtime::Handle,
     paused: Arc<AtomicBool>,
+    last_written: Arc<Mutex<Option<(String, Instant)>>>,
 }
 
 impl AppHandle {
-    pub fn new(tx: UnboundedSender<UiCommand>, db: Arc<Db>) -> Self {
+    pub fn new(
+        tx: UnboundedSender<UiCommand>,
+        db: Arc<Db>,
+        filter: Arc<SecretFilter>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
         Self {
             tx,
             db,
+            filter,
+            runtime,
             paused: Arc::new(AtomicBool::new(false)),
+            last_written: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -69,6 +82,39 @@ impl AppHandle {
         self.paused.load(Ordering::SeqCst)
     }
 
+    /// Ask the extension to set the clipboard, restore the remembered focus and
+    /// inject the paste shortcut. The extension is the only component allowed
+    /// to do this while clipshot is unfocused.
+    pub fn paste_text(&self, text: String) {
+        self.mark_written(&text);
+        let runtime = self.runtime.clone();
+        runtime.spawn(async move {
+            if let Err(error) = call_extension_paste(&text).await {
+                eprintln!("clipshot: paste via extension failed: {error}");
+            }
+        });
+    }
+
+    fn mark_written(&self, text: &str) {
+        if let Ok(mut slot) = self.last_written.lock() {
+            *slot = Some((text.to_owned(), Instant::now()));
+        }
+    }
+
+    /// True when this value is the one clipshot just wrote to the clipboard.
+    /// The slot is cleared either way so a later genuine copy is not lost.
+    fn is_self_write(&self, text: &str) -> bool {
+        let Ok(mut slot) = self.last_written.lock() else {
+            return false;
+        };
+        let Some((value, at)) = slot.as_ref() else {
+            return false;
+        };
+        let matched = value == text && at.elapsed() < Duration::from_secs(2);
+        *slot = None;
+        matched
+    }
+
     pub fn search(&self, query: &str, limit: u32) -> anyhow::Result<Vec<(String, String, f64)>> {
         let items = if query.trim().is_empty() {
             self.db.recent(limit)?
@@ -85,6 +131,76 @@ impl AppHandle {
     pub fn db(&self) -> &Arc<Db> {
         &self.db
     }
+}
+
+async fn call_extension_paste(text: &str) -> anyhow::Result<()> {
+    let connection = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(
+        &connection,
+        crate::EXT_SERVICE,
+        crate::EXT_PATH,
+        crate::EXT_IFACE,
+    )
+    .await?;
+    let _: () = proxy.call("Paste", &(text.to_owned(),)).await?;
+    Ok(())
+}
+
+async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Result<()> {
+    let connection = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(
+        &connection,
+        crate::EXT_SERVICE,
+        crate::EXT_PATH,
+        crate::EXT_IFACE,
+    )
+    .await?;
+
+    let formats: Vec<String> = proxy.call("GetClipboardFormats", &()).await?;
+    if formats
+        .iter()
+        .any(|format| format == "x-kde-passwordManagerHint")
+    {
+        eprintln!("clipshot: dropped clipboard item (password manager hint)");
+        return Ok(());
+    }
+
+    let Some(format) = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
+        .iter()
+        .find(|candidate| formats.iter().any(|format| format == *candidate))
+        .map(|format| (*format).to_owned())
+    else {
+        // Images are ingested in S3; ignore until OCR exists.
+        return Ok(());
+    };
+
+    let bytes: Vec<u8> = proxy.call("GetClipboardData", &(format,)).await?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+
+    if handle.is_self_write(&text) {
+        return Ok(());
+    }
+
+    let source = if source_app.is_empty() {
+        None
+    } else {
+        Some(source_app.as_str())
+    };
+
+    if let Some(reason) = handle.filter.should_drop(&text, source) {
+        eprintln!("clipshot: dropped clipboard item ({reason:?})");
+        return Ok(());
+    }
+
+    let (id, is_new) = handle.db.insert_text(&text, source)?;
+    eprintln!(
+        "clipshot: stored text item {id} (new={is_new}, bytes={})",
+        text.len()
+    );
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -173,8 +289,16 @@ impl AppInterface {
 
     #[zbus(name = "NotifyClipboardChanged")]
     async fn notify_clipboard_changed(&self, source_app: String) -> zbus::fdo::Result<()> {
-        // S1: pull formats/data from org.clipshot.Shell here. Never log contents.
-        eprintln!("clipshot: clipboard changed (source: {source_app})");
+        if self.handle.paused() {
+            return Ok(());
+        }
+
+        let handle = self.handle.clone();
+        tokio::spawn(async move {
+            if let Err(error) = ingest_clipboard(&handle, source_app).await {
+                eprintln!("clipshot: clipboard ingest failed: {error}");
+            }
+        });
         Ok(())
     }
 

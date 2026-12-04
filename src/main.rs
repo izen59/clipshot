@@ -44,13 +44,15 @@ fn main() -> Result<()> {
 fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     paths.ensure()?;
     let db = Arc::new(Db::open(&paths.db_path)?);
-    let (tx, rx) = mpsc::unbounded_channel();
-    let handle = AppHandle::new(tx, db.clone());
+    let config = clipshot::secrets::load_config(&paths.config_path)?;
+    let filter = Arc::new(clipshot::secrets::SecretFilter::new(&config)?);
 
+    let (tx, rx) = mpsc::unbounded_channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("creating tokio runtime")?;
+    let handle = AppHandle::new(tx, db, filter, runtime.handle().clone());
 
     let connection = runtime.block_on(dbus::serve(handle.clone()))?;
     runtime.spawn(async move {
@@ -70,7 +72,7 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
         // leaking one guard for its lifetime is intentional.
         std::mem::forget(app.hold());
         if let Some(receiver) = receiver.borrow_mut().take() {
-            ui::build(app, receiver, db.clone(), start_hidden);
+            ui::build(app, receiver, handle.clone(), start_hidden);
         }
     });
 

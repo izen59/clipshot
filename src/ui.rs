@@ -1,20 +1,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::glib;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use clipshot::db::{Db, Item};
-use clipshot::dbus::UiCommand;
+use clipshot::dbus::{AppHandle, UiCommand};
 
 pub fn build(
     app: &adw::Application,
     mut receiver: UnboundedReceiver<UiCommand>,
-    db: Arc<Db>,
+    handle: AppHandle,
     start_hidden: bool,
 ) {
+    let db = handle.db().clone();
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("clipshot")
@@ -78,6 +78,7 @@ pub fn build(
     {
         let items = items.clone();
         let window = window.clone();
+        let handle = handle.clone();
         list.connect_row_activated(move |_, row| {
             let index = row.index();
             if index < 0 {
@@ -85,7 +86,7 @@ pub fn build(
             }
             let item = items.borrow().get(index as usize).cloned();
             if let Some(item) = item {
-                copy_item(&item, &window);
+                copy_item(&item, &window, &handle);
             }
         });
     }
@@ -93,10 +94,11 @@ pub fn build(
     {
         let items = items.clone();
         let window = window.clone();
+        let handle = handle.clone();
         search.connect_activate(move |_| {
             let item = items.borrow().first().cloned();
             if let Some(item) = item {
-                copy_item(&item, &window);
+                copy_item(&item, &window, &handle);
             }
         });
     }
@@ -300,17 +302,13 @@ fn row_for(item: &Item) -> gtk::ListBoxRow {
     row
 }
 
-fn copy_item(item: &Item, window: &adw::ApplicationWindow) {
+fn copy_item(item: &Item, window: &adw::ApplicationWindow, handle: &AppHandle) {
     let Some(text) = item.text.as_deref() else {
         return;
     };
 
-    if let Some(display) = gtk::gdk::Display::default() {
-        display.clipboard().set_text(text);
-    }
-
-    // S2 replaces this with an extension Paste() call that restores focus and
-    // injects the paste shortcut. Setting the GTK clipboard only works because
-    // the popup is focused at this moment.
+    // The extension sets the clipboard while unfocused, restores the remembered
+    // window and injects the paste shortcut. Hide first so focus returns.
     window.set_visible(false);
+    handle.paste_text(text.to_owned());
 }
