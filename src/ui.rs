@@ -82,15 +82,15 @@ pub fn build(
         let handle = handle.clone();
         let generation = generation.clone();
         search.connect_search_changed(move |entry| {
-            let query = entry.text().to_string();
-            let next = generation.get().wrapping_add(1);
-            generation.set(next);
-
-            // Show FTS results immediately; semantic fusion replaces them when ready.
-            refresh(&db, &query, &list, &items, &status);
-            if !query.trim().is_empty() {
-                handle.request_search(query, next);
-            }
+            refresh_view(
+                &db,
+                &handle,
+                entry.text().as_str(),
+                &generation,
+                &list,
+                &items,
+                &status,
+            );
         });
     }
 
@@ -100,13 +100,23 @@ pub fn build(
         let db = db.clone();
         let search = search.clone();
         let status = status.clone();
+        let handle = handle.clone();
+        let generation = generation.clone();
         pin.connect_clicked(move |_| {
             if let Some(item) = selected_item(&list, &items) {
                 if let Err(error) = db.set_pinned(item.id, !item.pinned) {
                     eprintln!("clipshot: set_pinned failed: {error}");
                     return;
                 }
-                refresh(&db, search.text().as_str(), &list, &items, &status);
+                refresh_view(
+                    &db,
+                    &handle,
+                    search.text().as_str(),
+                    &generation,
+                    &list,
+                    &items,
+                    &status,
+                );
             }
         });
     }
@@ -117,13 +127,23 @@ pub fn build(
         let db = db.clone();
         let search = search.clone();
         let status = status.clone();
+        let handle = handle.clone();
+        let generation = generation.clone();
         forget.connect_clicked(move |_| {
             if let Some(item) = selected_item(&list, &items) {
                 if let Err(error) = db.forget(item.id) {
                     eprintln!("clipshot: forget failed: {error}");
                     return;
                 }
-                refresh(&db, search.text().as_str(), &list, &items, &status);
+                refresh_view(
+                    &db,
+                    &handle,
+                    search.text().as_str(),
+                    &generation,
+                    &list,
+                    &items,
+                    &status,
+                );
             }
         });
     }
@@ -209,6 +229,7 @@ pub fn build(
     let status_for_commands = status.clone();
     let items_for_commands = items.clone();
     let db_for_commands = db.clone();
+    let handle_for_commands = handle.clone();
     let generation_for_commands = generation.clone();
 
     glib::MainContext::default().spawn_local(async move {
@@ -218,10 +239,11 @@ pub fn build(
                     if let Some(query) = query {
                         search_for_commands.set_text(&query);
                     } else {
-                        generation_for_commands.set(generation_for_commands.get().wrapping_add(1));
-                        refresh(
+                        refresh_view(
                             &db_for_commands,
+                            &handle_for_commands,
                             search_for_commands.text().as_str(),
+                            &generation_for_commands,
                             &list_for_commands,
                             &items_for_commands,
                             &status_for_commands,
@@ -252,9 +274,11 @@ pub fn build(
                             eprintln!("clipshot: set_pinned failed: {error}");
                         }
                     }
-                    refresh(
+                    refresh_view(
                         &db_for_commands,
+                        &handle_for_commands,
                         search_for_commands.text().as_str(),
+                        &generation_for_commands,
                         &list_for_commands,
                         &items_for_commands,
                         &status_for_commands,
@@ -266,19 +290,22 @@ pub fn build(
                             eprintln!("clipshot: forget failed: {error}");
                         }
                     }
-                    refresh(
+                    refresh_view(
                         &db_for_commands,
+                        &handle_for_commands,
                         search_for_commands.text().as_str(),
+                        &generation_for_commands,
                         &list_for_commands,
                         &items_for_commands,
                         &status_for_commands,
                     );
                 }
                 UiCommand::Refresh => {
-                    generation_for_commands.set(generation_for_commands.get().wrapping_add(1));
-                    refresh(
+                    refresh_view(
                         &db_for_commands,
+                        &handle_for_commands,
                         search_for_commands.text().as_str(),
+                        &generation_for_commands,
                         &list_for_commands,
                         &items_for_commands,
                         &status_for_commands,
@@ -309,6 +336,25 @@ pub fn build(
 
     if !start_hidden {
         window.present();
+    }
+}
+
+/// FTS first for instant feedback, then hybrid FTS+vector results when ready.
+fn refresh_view(
+    db: &Db,
+    handle: &AppHandle,
+    query: &str,
+    generation: &Rc<Cell<u64>>,
+    list: &gtk::ListBox,
+    items: &Rc<RefCell<Vec<Item>>>,
+    status: &gtk::Label,
+) {
+    let next = generation.get().wrapping_add(1);
+    generation.set(next);
+
+    refresh(db, query, list, items, status);
+    if !query.trim().is_empty() {
+        handle.request_search(query.to_owned(), next);
     }
 }
 
