@@ -201,14 +201,19 @@ impl Server {
             "--pooling",
             "mean",
             "--ctx-size",
-            "2048",
+            "4096",
+            "--batch-size",
+            "4096",
+            "--ubatch-size",
+            "4096",
             "--threads",
             "4",
             "--no-webui",
         ]);
 
-        // The pinned mmproj revision is required: the 2026-11-01 upload reports
-        // n_embd=1024 and is rejected against the 512-d text GGUF.
+        // Unsloth's projector is the compatible one. The current official
+        // ggml-org "main" projector is a mislabeled qwen3vl_merger and must not
+        // be used.
         let mmproj = paths.embedder_mmproj();
         if mmproj.is_file() {
             command.arg("--mmproj").arg(&mmproj);
