@@ -96,10 +96,27 @@ impl Infer {
     }
 
     pub async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
-        self.embed_with_prefix(&query_input(text)).await
+        self.embed_input(serde_json::json!(query_input(text))).await
+    }
+
+    /// EmbeddingGemma-2 accepts image parts only when nested under `content`;
+    /// putting the parts directly in `input` returns HTTP 400.
+    pub async fn embed_image(&self, png: &[u8]) -> Result<Vec<f32>> {
+        let encoded = base64(png);
+        self.embed_input(serde_json::json!([{
+            "content": [{
+                "type": "image_url",
+                "image_url": {"url": format!("data:image/png;base64,{encoded}")}
+            }]
+        }]))
+        .await
     }
 
     async fn embed_with_prefix(&self, input: &str) -> Result<Vec<f32>> {
+        self.embed_input(serde_json::json!(input)).await
+    }
+
+    async fn embed_input(&self, input: serde_json::Value) -> Result<Vec<f32>> {
         let port = self.ensure_server().await?;
         let response = self
             .client
@@ -168,23 +185,27 @@ impl Server {
             .context("creating llama-server log")?;
         let log_err = log.try_clone()?;
 
-        let mut child = Command::new(&binary)
-            .arg("-m")
-            .arg(&model)
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--embeddings",
-                "--pooling",
-                "mean",
-                "--ctx-size",
-                "2048",
-                "--threads",
-                "4",
-                "--no-webui",
-            ])
+        let mut command = Command::new(&binary);
+        command.arg("-m").arg(&model).args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--embeddings",
+            "--pooling",
+            "mean",
+            "--ctx-size",
+            "2048",
+            "--threads",
+            "4",
+            "--no-webui",
+        ]);
+
+        // NOTE: EmbeddingGemma-2's published mmproj is n_embd=1024 while the
+        // text GGUF is 512; llama.cpp b12994 rejects it. Text embeddings are
+        // unaffected. Image vectors fall back to OCR text until upstream fixes
+        // the projector/runtime combination.
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
@@ -197,7 +218,7 @@ impl Server {
             .build()?;
         let health = format!("http://127.0.0.1:{port}/health");
 
-        for _ in 0..100 {
+        for _ in 0..300 {
             if let Some(status) = child.try_wait()? {
                 bail!("llama-server exited during startup ({status})");
             }
@@ -210,8 +231,35 @@ impl Server {
         }
 
         let _ = child.start_kill();
-        bail!("llama-server did not become healthy in 10 seconds");
+        bail!("llama-server did not become healthy in 30 seconds");
     }
+}
+
+fn base64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let value = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((value >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((value >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((value >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(value & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+
+    out
 }
 
 fn free_port() -> Result<u16> {
@@ -241,6 +289,13 @@ mod tests {
         normalize(&mut vector).unwrap();
         let norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn base64_matches_known_value() {
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
     }
 
     #[test]

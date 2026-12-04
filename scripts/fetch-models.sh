@@ -13,6 +13,8 @@ DICT_SHA="b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
 
 EMBED_URL="https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf"
 EMBED_SHA="6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc"
+MMPROJ_URL="https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main/mmproj-embeddinggemma-2-Q8_0.gguf"
+MMPROJ_SHA="0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
 
 VLM_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/VisionPsy2-850M-q5_k_m-imat.gguf"
 VLM_SHA="daf295e7eddfa602a4347d0bd37ea15db8ad31b92db1201545dde3701a9b0d32"
@@ -88,6 +90,7 @@ fi
 
 if [ "$want_embed" = 1 ]; then
   fetch "$EMBED_URL" "$MODEL_DIR/embed/embeddinggemma-2-Q8_0.gguf" "$EMBED_SHA" "EmbeddingGemma-2 Q8"
+  fetch "$MMPROJ_URL" "$MODEL_DIR/embed/mmproj-embeddinggemma-2-Q8_0.gguf" "$MMPROJ_SHA" "EmbeddingGemma-2 mmproj Q8"
 fi
 
 if [ "$want_vlm" = 1 ]; then

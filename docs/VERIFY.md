@@ -148,9 +148,9 @@ cargo build --release --features gui
 ./scripts/dev-nested.sh
 ```
 
-Expected: `PASS: nested capture/OCR harness`, a screen capture row and a window capture row,
-`instr(text, "quick brown")` non-zero, and no CJK UI-noise characters in the ASCII fixture
-capture. The script prints its temp artifact directory.
+Expected: `PASS: nested capture/OCR harness`, two saved PNGs, clipboard image PASS, a screen
+screenshot row and a window screenshot row, `instr(text, "quick brown")` non-zero, and no CJK
+UI-noise characters in the ASCII fixture capture. The script prints its temp artifact directory.
 
 Full-screen/window OCR uses a larger detector input than a small region and filters
 low-confidence/single-glyph lines. If a UI label is noisy, raise `MIN_REC_CONFIDENCE` or
@@ -168,17 +168,20 @@ Expected: three OCR files verified; sizes 9,880,512 / 21,159,378 / 74,947.
 
 Capture checks:
 
-1. Region: `Super+Shift+S`, drag around a paragraph.
+1. Screenshot region: `Super+Shift+S`, drag around a paragraph.
    - the selection overlay appears;
-   - the clipboard contains the paragraph text;
-   - a new image item appears in history with OCR text;
-   - no file appears in `~/Pictures`;
+   - the clipboard contains `image/png` (paste the image into a document);
+   - a PNG appears in `~/Pictures/clipshot`;
+   - a new image item appears with a thumbnail, path and OCR text;
+   - the thumbnail is visible in the list and clicking it opens a preview;
    - focus returns to the app you were in.
-2. Window: focus a text window, `Super+Shift+W`.
-   - the window (with frame per setting) is OCR'd; not the whole desktop.
-3. Screen: `Super+Shift+F`.
-   - whole desktop; OCR completes (may take seconds on 4K).
-4. Monitor: `Super+Shift+M` on a multi-monitor setup.
+2. OCR region: `Super+Shift+O`, drag around a paragraph.
+   - the clipboard contains the text;
+   - a text-only history row is created;
+   - no image file and no thumbnail are added.
+3. Screenshot window: focus a text window, `Super+Shift+W`; the saved PNG is the window, not
+   the desktop; the thumbnail/preview matches.
+4. Screenshot screen/monitor: `Super+Shift+F` / `M`; saved PNG matches the chosen scope.
 5. Disable the extension, restart the app, try region capture.
    - portal interactive fallback appears;
    - after capture, the portal file is deleted;
@@ -219,6 +222,10 @@ Expected: the `EADDRINUSE` item in the top 3 (after embeddings are backfilled/in
 The nested harness performs this automatically: it captures a fixture containing `EADDRINUSE`,
 waits for vectors, then calls `Search("port already in use")` and requires `EADDRINUSE` in the
 result. A passing run means embeddings, server supervision and RRF are working end to end.
+
+Screenshot rows first attempt an image vector. The published mmproj is incompatible with
+llama.cpp b12994, so expect `image embedding unavailable ... using OCR text` and an OCR-text
+vector fallback. That is the current expected behaviour, not a failure.
 
 Kill the child (`pkill -f llama-server`) and search again:
 

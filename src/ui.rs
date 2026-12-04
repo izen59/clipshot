@@ -72,6 +72,7 @@ pub fn build(
 
     let items: Rc<RefCell<Vec<Item>>> = Rc::new(RefCell::new(Vec::new()));
     let generation = Rc::new(Cell::new(0u64));
+    let preview: Rc<RefCell<Option<gtk::Window>>> = Rc::new(RefCell::new(None));
 
     {
         let db = db.clone();
@@ -131,6 +132,7 @@ pub fn build(
         let items = items.clone();
         let window = window.clone();
         let handle = handle.clone();
+        let preview = preview.clone();
         list.connect_row_activated(move |_, row| {
             let index = row.index();
             if index < 0 {
@@ -138,7 +140,11 @@ pub fn build(
             }
             let item = items.borrow().get(index as usize).cloned();
             if let Some(item) = item {
-                copy_item(&item, &window, &handle);
+                if item.kind == "image" {
+                    show_preview(&item, &window, &preview);
+                } else {
+                    copy_item(&item, &window, &handle);
+                }
             }
         });
     }
@@ -220,8 +226,13 @@ pub fn build(
                     search_for_commands.grab_focus();
                 }
                 UiCommand::Capture(mode) => {
+                    window_for_commands.set_visible(false);
                     status_for_commands
-                        .set_text(&format!("capture requested: {} (stage S3)", mode.as_str()));
+                        .set_text(&format!("screenshot requested: {}", mode.as_str()));
+                }
+                UiCommand::OcrRegion => {
+                    window_for_commands.set_visible(false);
+                    status_for_commands.set_text("OCR region requested");
                 }
                 UiCommand::SetPaused(paused) => {
                     status_for_commands.set_text(if paused {
@@ -389,10 +400,58 @@ fn row_for(item: &Item) -> gtk::ListBoxRow {
     body.append(&primary);
     body.append(&secondary);
 
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    if let Some(thumb) = &item.thumb {
+        if let Ok(texture) =
+            gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_owned(thumb.clone()))
+        {
+            let picture = gtk::Picture::for_paintable(&texture);
+            picture.set_content_fit(gtk::ContentFit::Cover);
+            picture.set_size_request(96, 64);
+            picture.set_can_shrink(true);
+            content.append(&picture);
+        }
+    }
+    content.append(&body);
+
     let row = gtk::ListBoxRow::new();
-    row.set_child(Some(&body));
+    row.set_child(Some(&content));
     row.set_activatable(true);
     row
+}
+
+fn show_preview(
+    item: &Item,
+    parent: &adw::ApplicationWindow,
+    holder: &Rc<RefCell<Option<gtk::Window>>>,
+) {
+    let picture = if let Some(path) = item
+        .path
+        .as_deref()
+        .filter(|path| std::path::Path::new(path).is_file())
+    {
+        gtk::Picture::for_filename(path)
+    } else if let Some(thumb) = &item.thumb {
+        let Ok(texture) =
+            gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_owned(thumb.clone()))
+        else {
+            return;
+        };
+        gtk::Picture::for_paintable(&texture)
+    } else {
+        return;
+    };
+
+    picture.set_content_fit(gtk::ContentFit::Contain);
+    let preview = gtk::Window::builder()
+        .title("Screenshot preview")
+        .transient_for(parent)
+        .default_width(900)
+        .default_height(650)
+        .build();
+    preview.set_child(Some(&picture));
+    preview.present();
+    *holder.borrow_mut() = Some(preview);
 }
 
 fn copy_item(item: &Item, window: &adw::ApplicationWindow, handle: &AppHandle) {

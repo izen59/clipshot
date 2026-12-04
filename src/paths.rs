@@ -86,6 +86,11 @@ impl Paths {
         self.model_dir.join("embed/embeddinggemma-2-Q8_0.gguf")
     }
 
+    pub fn embedder_mmproj(&self) -> PathBuf {
+        self.model_dir
+            .join("embed/mmproj-embeddinggemma-2-Q8_0.gguf")
+    }
+
     pub fn vlm(&self) -> PathBuf {
         self.model_dir.join("vlm/VisionPsy2-850M-q5_k_m-imat.gguf")
     }
@@ -96,6 +101,14 @@ impl Paths {
 
     pub fn llama_wrapper(&self) -> PathBuf {
         self.data_dir.join("bin/llama-server")
+    }
+
+    pub fn screenshots_dir(&self) -> PathBuf {
+        let pictures = env::var_os("XDG_PICTURES_DIR")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures")))
+            .unwrap_or_else(|| self.data_dir.join("screenshots"));
+        pictures.join("clipshot")
     }
 }
 

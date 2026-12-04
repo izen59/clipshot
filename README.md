@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete (S0–S4).** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, PP-OCRv6 OCR, EmbeddingGemma-2 + llama-server supervision, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. The nested harness verifies capture, OCR, semantic search, pin/forget/pause and Shift+Insert paste injection. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
+> **Status: v1 feature-complete.** Clipboard text history, screenshot and OCR capture as separate actions, a one-window searchable UI with thumbnails/preview, PP-OCRv6, EmbeddingGemma-2 text vectors, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. Screenshots save to `~/Pictures/clipshot`, copy the image to the clipboard, and get an image history row with OCR text. Image embeddings are currently blocked by an upstream llama.cpp/projector mismatch; screenshots fall back to OCR-text vectors. The nested harness verifies all of this. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -60,8 +60,9 @@ Ubuntu 26.04 does not ship `/usr/libexec/mutter-devkit`, so the gjs.guide
 
 It starts a private D-Bus session and a headless GNOME Shell on a virtual monitor, installs
 the current extension into your normal extension directory, starts `clipshot` with temporary
-data/config (real models), runs screen and window capture + OCR, and prints PASS/FAIL with
-artifacts. The outer session is untouched.
+data/config/pictures (real models), runs screenshot + OCR + semantic search, and prints PASS/FAIL
+with artifacts. It verifies saved PNGs, image clipboard, OCR text, pin/forget/pause and vector
+search. The outer session is untouched.
 
 Extension modules are still cached per shell process, so one logout/login is needed when you
 want the **real** session to load updated extension code. Use the nested harness for iteration;
@@ -85,6 +86,9 @@ Not committed. OCR + embedder are 341 MB:
 ./scripts/fetch-models.sh
 ```
 
+The image projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, 554 MB) is downloaded but currently
+unused: llama.cpp b12994 rejects it (`n_embd 1024` vs text `512`), and Unsloth's guide notes
+that llama.cpp covers text embeddings only. Image rows therefore embed OCR text as a fallback.
 The VLM/table model is deferred (`./scripts/fetch-models.sh --vlm`). Models default to
 `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with `CLIPSHOT_MODEL_DIR`.
 
@@ -115,13 +119,17 @@ clipshot --doctor
 | Action | Default shortcut |
 |---|---|
 | Clipboard history | `Super+Shift+V` |
-| Capture region | `Super+Shift+S` |
-| Capture active window | `Super+Shift+W` |
-| Capture full screen | `Super+Shift+F` |
-| Capture active monitor | `Super+Shift+M` |
+| Screenshot region | `Super+Shift+S` |
+| Screenshot active window | `Super+Shift+W` |
+| Screenshot full screen | `Super+Shift+F` |
+| Screenshot active monitor | `Super+Shift+M` |
+| OCR region | `Super+Shift+O` |
 
-The panel icon also exposes all capture modes, history, pause and quit. Shortcuts are in
-`org.clipshot.extensions.clipshot` and can be changed with `dconf-editor` or a prefs UI later.
+The panel icon exposes the same actions. Screenshots save a PNG to
+`$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`), put the image on the clipboard,
+and create an image history entry with a thumbnail, local path and OCR text. OCR region copies
+the extracted text and creates a text-only entry; it never saves the image. Shortcuts are in
+`org.clipshot.extensions.clipshot`.
 
 ## Docs
 
@@ -136,7 +144,8 @@ The panel icon also exposes all capture modes, history, pause and quit. Shortcut
 
 GNOME Wayland only. No X11/XWayland workarounds, no tray/StatusNotifierItem, no network
 beyond `127.0.0.1`, no annotation/upload features, no Flatpak. Originals of screenshots are
-never stored; only a thumbnail and extracted text.
+stored in SQLite; screenshot files are saved to `~/Pictures/clipshot`, while the database
+keeps only the thumbnail, path and extracted text.
 
 ## License
 

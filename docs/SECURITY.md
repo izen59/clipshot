@@ -7,8 +7,9 @@ running as the same user can call `org.clipshot.App`. The protection goal is not
 the user's own processes, but:
 
 1. not retaining secrets that were copied by accident or by a password manager;
-2. not storing original screenshots;
-3. not leaking clipboard contents into logs or crash reports;
+2. not putting full screenshot bytes into the database (screenshots are saved as local files
+   only when the user explicitly chooses a screenshot action);
+3. not leaking clipboard or screenshot contents into logs or crash reports;
 4. keeping the database private to the user;
 5. failing in a way that does not silently widen exposure.
 
@@ -40,10 +41,13 @@ secrets.
 ## What is stored
 
 - Text entries: the text, source app, timestamp, SHA-256.
-- Image entries: a downscaled thumbnail (WebP), OCR text, source app, timestamp, SHA-256.
-- **Never the original screenshot/image.** The full PNG exists in memory during OCR and is
-  dropped afterwards. The portal fallback's file is deleted after reading.
-- Vectors: 256 little-endian f32 values per item (S4).
+- Image entries: a downscaled thumbnail (WebP), OCR text, local file path, source app,
+  timestamp, SHA-256. The full original is **not** stored in SQLite.
+- Screenshot actions save the full PNG to `$XDG_PICTURES_DIR/clipshot` (file `0600`), because
+  the owner explicitly asked for local screenshots. OCR-only actions never save an image.
+- The portal fallback's temporary file is deleted after reading.
+- Vectors: 256 little-endian f32 values per item (S4). Screenshot vectors currently fall back
+  to OCR text because the published EmbeddingGemma-2 mmproj is incompatible with llama.cpp.
 
 ## At rest
 
@@ -86,9 +90,10 @@ There is no soft-delete and no trash. The operation is immediate. Verify with `d
 
 ## Capture privacy
 
-- The extension returns raw PNG bytes; no user-visible file is created.
-- The portal fallback receives a file URI from the compositor. Read it, copy what is needed, then
-  delete it (`Gio.File::delete`), matching Flameshot. Do not leave screenshots in `~/Pictures`.
+- Screenshot capture returns raw PNG bytes; the app writes the user-requested file under
+  `$XDG_PICTURES_DIR/clipshot` with `0600` and copies the image to the clipboard.
+- The portal fallback receives a file URI from the compositor. Read it, then delete it
+  (`Gio.File::delete`), matching Flameshot; do not leave extra portal files in `~/Pictures`.
 - Do not upload anything. The only network traffic allowed is `127.0.0.1` to llama-server.
 - `reqwest` is built without TLS for this reason; there is no external endpoint.
 

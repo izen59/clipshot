@@ -30,12 +30,13 @@ paused flag.
 
 | Member | Signature | Purpose |
 |---|---|---|
-| `Capture` | `()` | interactive region capture |
-| `CaptureWindow` | `()` | active window capture |
-| `CaptureScreen` | `()` | full desktop capture |
-| `CaptureMonitor` | `()` | active monitor capture |
+| `Capture` | `()` | screenshot: interactive region |
+| `CaptureWindow` | `()` | screenshot: active window |
+| `CaptureScreen` | `()` | screenshot: full desktop |
+| `CaptureMonitor` | `()` | screenshot: active monitor |
 | `ShowHistory` | `()` | present the window |
 | `ShowHistoryFor` | `(s)` | present with a query |
+| `OcrRegion` | `()` | OCR a selected region, text-only |
 | `Search` | `(su) -> a(ssd)` | id, text, score |
 | `Pause` / `Resume` | `()` | stop/start recording |
 | `Pinned` | `(sb)` | pin/unpin |
@@ -58,6 +59,7 @@ works against the DB (FTS only until S4).
 | `GetClipboardFormats` | `-> as` | MIME types currently on the clipboard |
 | `GetClipboardData` | `(s) -> ay` | raw bytes for one MIME type |
 | `SetClipboardText` | `(s)` | set text via the shell's clipboard |
+| `SetClipboardImage` | `(ay)` | set image/png via the shell's clipboard |
 | `Paste` | `(s)` | set text, restore target focus, inject paste |
 
 The app **pulls** data; the extension never pushes blobs unasked. This mirrors the mature
@@ -117,8 +119,15 @@ The portal fallback must pass parent window `wayland:` (GNOME >= 46 rejects an e
 subscribe to `org.freedesktop.portal.Request.Response` before calling, use a unique
 `handle_token`, time out after 15 s, load the returned URI, then delete the portal file.
 
-After capture: hash → insert image item → downscaled thumbnail + OCR text → FTS → embed →
-`SetClipboardText(ocr_text)`. The original PNG is dropped after this.
+Screenshot actions (region/window/screen/monitor):
+hash → save full PNG to `$XDG_PICTURES_DIR/clipshot` → downscaled thumb → OCR text →
+insert image item with `thumb`, local `path` and text → FTS → copy the image to the clipboard
+via `SetClipboardImage` → embed the image (fallback to OCR text while the EmbeddingGemma-2
+projector is incompatible) → refresh the window.
+
+OCR actions use the same region overlay but stop at text: OCR → insert a text-only item →
+`SetClipboardText`. No image or thumbnail is saved/stored. Screenshots and OCR are deliberately
+separate hotkeys/actions.
 
 ## Paste flow (S2)
 
@@ -140,6 +149,8 @@ keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the 
 - FTS → `bm25(items_fts)` ascending.
 - S4: query embedding → cosine over all vectors (streamed, not loaded into one big buffer) →
   RRF with `k = 60` → top 50.
+- Screenshot image vectors currently fall back to OCR-text embeddings; llama.cpp b12994 rejects
+  the published mmproj (`n_embd 1024` vs text `512`).
 - FTS results are shown immediately; semantic results update when the embedder answers.
 - If the embedder is absent or dies, search remains FTS-only. Never refuse to start.
 
@@ -155,6 +166,7 @@ CREATE TABLE items (
   kind TEXT NOT NULL CHECK (kind IN ('text','image')),
   text TEXT,
   thumb BLOB,
+  path TEXT,
   sha256 TEXT NOT NULL UNIQUE,
   pinned INTEGER NOT NULL DEFAULT 0
 );
@@ -174,7 +186,8 @@ Triggers keep `items_fts` in sync on insert/delete/text update. Dedupe is by SHA
 duplicate copy bumps `ts` and `source_app` instead of inserting. `Forget` deletes one row;
 the FTS trigger and `ON DELETE CASCADE` remove the index and vector.
 
-Text rows live forever. Images keep only the thumb and OCR text; originals are never stored.
+Text rows live forever. Image rows keep the thumb, OCR text and the local screenshot path;
+full PNGs live in `~/Pictures/clipshot`, never inside SQLite. OCR actions create no image at all.
 Pinned rows are exempt from any future retention job.
 
 ## Threading and lifecycle

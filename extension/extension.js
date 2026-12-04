@@ -31,6 +31,7 @@ const KEYBINDINGS = [
   'capture-window-hotkey',
   'capture-screen-hotkey',
   'capture-monitor-hotkey',
+  'ocr-region-hotkey',
 ];
 
 const INTERFACE_XML = `<node>
@@ -47,6 +48,9 @@ const INTERFACE_XML = `<node>
     </method>
     <method name="Paste">
       <arg type="s" direction="in" name="text"/>
+    </method>
+    <method name="SetClipboardImage">
+      <arg type="ay" direction="in" name="data"/>
     </method>
     <method name="RememberFocus"/>
     <method name="CaptureRegion">
@@ -362,6 +366,19 @@ class ClipboardService {
       return;
     }
 
+    if (methodName === 'SetClipboardImage') {
+      const [data] = parameters.deepUnpack();
+      const bytes = Uint8Array.from(data);
+      this._ignoreUntil = Date.now() + 1_000;
+      St.Clipboard.get_default().set_content(
+        St.ClipboardType.CLIPBOARD,
+        'image/png',
+        new GLib.Bytes(bytes)
+      );
+      invocation.return_value(null);
+      return;
+    }
+
     if (methodName === 'RememberFocus') {
       this.rememberFocus();
       invocation.return_value(null);
@@ -651,10 +668,11 @@ class ClipshotIndicator extends PanelMenu.Button {
   }
 
   _buildMenu() {
-    this._addItem(_('Capture region'), () => this._capture('Capture'));
-    this._addItem(_('Capture window'), () => this._capture('CaptureWindow'));
-    this._addItem(_('Capture screen'), () => this._capture('CaptureScreen'));
-    this._addItem(_('Capture monitor'), () => this._capture('CaptureMonitor'));
+    this._addItem(_('Screenshot region'), () => this._capture('Capture'));
+    this._addItem(_('Screenshot window'), () => this._capture('CaptureWindow'));
+    this._addItem(_('Screenshot screen'), () => this._capture('CaptureScreen'));
+    this._addItem(_('Screenshot monitor'), () => this._capture('CaptureMonitor'));
+    this._addItem(_('OCR region'), () => this._ocr());
 
     this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     this._addItem(_('History'), () => this._showHistory());
@@ -680,6 +698,10 @@ class ClipshotIndicator extends PanelMenu.Button {
   _capture(method) {
     // Interactive selection can take a while; do not use the short default.
     this._callApp(method, null, 120_000);
+  }
+
+  _ocr() {
+    this._callApp('OcrRegion', null, 120_000);
   }
 
   _togglePause() {
@@ -729,6 +751,7 @@ class ClipshotIndicator extends PanelMenu.Button {
     add('capture-window-hotkey', () => this._capture('CaptureWindow'));
     add('capture-screen-hotkey', () => this._capture('CaptureScreen'));
     add('capture-monitor-hotkey', () => this._capture('CaptureMonitor'));
+    add('ocr-region-hotkey', () => this._ocr());
 
     this._keybindingsEnabled = true;
   }

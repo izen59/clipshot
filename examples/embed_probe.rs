@@ -25,6 +25,19 @@ fn main() -> anyhow::Result<()> {
             norm(&doc),
             norm(&query)
         );
+
+        if let Some(path) = std::env::args().nth(1) {
+            let bytes = std::fs::read(&path)?;
+            let started = std::time::Instant::now();
+            let image = infer.embed_image(&bytes).await?;
+            let dot: f32 = image.iter().zip(&query).map(|(a, b)| a * b).sum();
+            println!(
+                "image embed: {:?}, dim={}, norm={:.6}, cosine_with_query={dot:.6}",
+                started.elapsed(),
+                image.len(),
+                norm(&image)
+            );
+        }
         Ok(())
     })
 }

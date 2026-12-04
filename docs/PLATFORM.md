@@ -181,6 +181,29 @@ test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses k
 - `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
   (OCR text is embedded, mmproj skipped).
 
+## Image embeddings are blocked upstream
+
+The published EmbeddingGemma-2 projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, official and
+Unsloth builds) reports `n_embd = 1024`; the text GGUFs report `512`. llama.cpp b12994 refuses
+to load the pair:
+
+```
+mtmd_init_from_file: error: mismatch between text model (n_embd = 512) and mmproj (n_embd = 1024)
+hint: you may be using wrong mmproj
+```
+
+Without `--mmproj`, image input returns `500 image input is not supported`. Unsloth's own
+guide says llama.cpp covers text embeddings and images require a runtime with explicit encoder
+support. The app therefore embeds screenshot OCR text as the fallback. Do not re-enable
+`--mmproj` until a matching projector/runtime combination is verified.
+
+## Screenshot vs OCR
+
+- Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`), copy
+  `image/png` through `St.Clipboard.set_content`, store a thumbnail + path + OCR text.
+- OCR region: selection → text only → clipboard text + text history row; no image file.
+- The history window shows stored thumbnails and opens a full-image preview from the saved path.
+
 ## Embedder measured on this machine
 
 Unsloth EmbeddingGemma-2 Q8, llama-server b12994, 4 threads:

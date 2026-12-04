@@ -20,8 +20,10 @@ Operational contract for anyone (human or agent) changing clipshot.
 - **The extension is the only clipboard/hotkey/capture/paste authority.** Do not try to read
   the clipboard from Rust while another app is focused.
 - **No polling for clipboard changes.** Use `Meta.Selection` `owner-changed`.
-- **Do not store original screenshots.** Store a thumbnail and extracted text only. Capture
-  bytes live in memory or `$XDG_RUNTIME_DIR` and are deleted after ingest.
+- **Screenshot vs OCR are separate.** Screenshot actions save a PNG to
+  `$XDG_PICTURES_DIR/clipshot`, copy the image to the clipboard and store an image row with
+  thumbnail, path and OCR text. OCR actions never save or store an image; they store text only.
+  The database never holds the full original, only the local path and thumb.
 - **Never log clipboard or OCR contents.** Log IDs, counts, paths, reasons, timings only.
 - **Do not add dependencies without asking.** Current approved additions: `regex`.
   `relm4` was intentionally removed in favour of plain `gtk4-rs`.
@@ -101,9 +103,9 @@ One logout/login is still required for the real session to load changed extensio
 |---|---|---|
 | S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | complete |
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
-| S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | implemented; Shift+Insert injection verified; four-app matrix pending |
-| S3 | capture modes + PP-OCRv6 + clipboard text | implemented; nested harness passes; real-session region check pending |
-| S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | implemented; nested semantic + backfill checks pass |
+| S2 | one-window UI, FTS search, paste, pin/forget, thumbnails/preview | implemented; Shift+Insert injection verified; four-app matrix pending |
+| S3 | screenshot/OCR split, local save, image clipboard, PP-OCRv6 | implemented; nested harness passes; real-session region check pending |
+| S4 | EmbeddingGemma-2 text vectors + llama-server + RRF + backfill | implemented; image vectors blocked upstream, OCR-text fallback |
 | S5 | deferred VLM/table action | out of v1 |
 
 Definition of done for every stage:
@@ -119,13 +121,14 @@ Definition of done for every stage:
 
 App: `org.clipshot.App` at `/org/clipshot/App`.
 
-Implemented in S0: `Capture`, `CaptureWindow`, `CaptureScreen`, `CaptureMonitor`,
+Implemented: `Capture`/`CaptureWindow`/`CaptureScreen`/`CaptureMonitor` (screenshots),
+`OcrRegion` (OCR only),
 `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
 `NotifyClipboardChanged`, property `Paused`. Search returns `a(ssd)` (id, text, score).
 
 Planned extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
-`GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `Paste(text)`.
+`GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(png: ay)`, `Paste(text)`.
 
 Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
 Never move large images through JSON; D-Bus `ay` is fine.
@@ -162,6 +165,10 @@ Never move large images through JSON; D-Bus `ay` is fine.
   with `Failed to launch devkit`; the headless harness is the supported dev loop here.
 - `ort` defaults to downloading ORT 1.31; this repo pins `default-features = false`,
   `load-dynamic`, `api-23` to use the installed 1.23.
+- EmbeddingGemma-2's published mmproj (`n_embd=1024`) does not load against the text GGUF
+  (`n_embd=512`) in llama.cpp b12994; the server rejects image input. Do not re-enable
+  `--mmproj` until a matching projector/runtime is verified. `embed_image` falls back to OCR
+  text on the item.
 - OCR rec width matters: 320 px on a wide line fails; clamp aspect-preserving width to
   [320, 960] (see `src/ocr.rs`).
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.

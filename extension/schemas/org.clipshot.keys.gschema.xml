@@ -21,6 +21,10 @@
       <default>['&lt;Super&gt;&lt;Shift&gt;m']</default>
       <summary>Capture the active monitor</summary>
     </key>
+    <key name="ocr-region-hotkey" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;o']</default>
+      <summary>OCR a selected screen region</summary>
+    </key>
     <key name="include-window-frame" type="b">
       <default>true</default>
       <summary>Include the window frame when capturing a window</summary>

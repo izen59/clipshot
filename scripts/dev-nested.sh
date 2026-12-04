@@ -84,7 +84,7 @@ gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell
 echo "start app (temp data/config, real models)"
 LLAMA_SERVER="${CLIPSHOT_LLAMA_SERVER:-$HOME/.local/share/clipshot/bin/llama-server}"
 
-XDG_DATA_HOME="$DATA" XDG_CONFIG_HOME="$CONFIG" \
+XDG_DATA_HOME="$DATA" XDG_CONFIG_HOME="$CONFIG" XDG_PICTURES_DIR="$TMP/pictures" \
     CLIPSHOT_MODEL_DIR="$MODELS" ORT_DYLIB_PATH="$ORT_LIB" \
     CLIPSHOT_LLAMA_SERVER="$LLAMA_SERVER" \
     "$BIN" --hidden > "$TMP/app.log" 2>&1 &
@@ -117,6 +117,16 @@ for _ in $(seq 1 40); do
     [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items;' 2>/dev/null || echo 0)" -ge 2 ] && break
     sleep 0.5
 done
+
+echo "--- saved screenshots"
+saved="$(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)"
+echo "$saved file(s)"
+[ "$saved" -ge 2 ] || fail "expected two saved screenshot files"
+
+echo "--- clipboard image formats"
+gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
+    --method org.clipshot.Shell.GetClipboardFormats | grep -q image/png \
+    && echo "clipboard image: PASS" || echo "clipboard image: not present"
 
 echo "--- wait for embeddings"
 for _ in $(seq 1 60); do
@@ -164,7 +174,7 @@ echo "--- stored rows (lengths only)"
 sqlite3 "$DATA/clipshot/clip.db" \
     'select id, kind, length(thumb), length(text), instr(coalesce(text,""), "quick brown") from items order by ts asc;'
 
-if ! grep -q 'stored capture' "$TMP/app.log"; then
+if ! grep -q 'stored screenshot' "$TMP/app.log"; then
     fail "no capture was stored; see $TMP/app.log and $TMP/shell.log"
 fi
 if ! grep -q 'bytes=0' "$TMP/app.log" && ! grep -q 'capture screen produced' "$TMP/shell.log"; then

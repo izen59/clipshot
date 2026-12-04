@@ -74,6 +74,11 @@ They are independent models. V1 should stay small.
 **Decision:** Ship EmbeddingGemma-2 Q8 (310 MB) + llama-server in v1. Defer VisionPsy2 850M
 q5_k_m-imat + mmproj (692 MB) and the table action to S5.
 
+**Image vectors:** the published EmbeddingGemma-2 mmproj reports `n_embd=1024` while the text
+GGUF reports `512`; llama.cpp b12994 rejects the combination and returns "image input is not
+supported". Screenshot rows therefore fall back to OCR-text vectors. Do not re-enable
+`--mmproj` until a matching projector/runtime is verified.
+
 **Consequences:** v1 is complete for the brief's semantic search. The model footprint is
 341 MB, not 1 GB. The VLM never touches the OCR path.
 
@@ -117,7 +122,8 @@ desktop activation is not used.
 
 **Decision:** SHA-256 unique; duplicate copies bump `ts`/`source_app`. FTS5 external content
 with explicit triggers. `Forget` deletes one `items` row; FTS trigger and FK cascade remove the
-index/vector. Images keep thumb + OCR text; originals are never stored. Text rows live forever.
+index/vector. Image rows keep thumb + OCR text + the local screenshot path; the full file lives
+in `~/Pictures/clipshot`, not SQLite. OCR actions are text-only. Text rows live forever.
 
 **Consequences:** The "delete originals after 30 days" line in the brief is a no-op because no
 originals are retained. A future retention job only needs to consider unpinned rows if the
@@ -157,3 +163,18 @@ still possible, so the product must never log contents. See `docs/SECURITY.md`.
 ## ADR-014 — License deliberately undecided
 
 **Decision:** No license field or LICENSE file until the owner chooses. Agents must not add one.
+
+## ADR-015 — Screenshots and OCR are separate actions
+
+**Context:** The initial brief treated every capture as OCR. The owner wants real screenshots
+(saved locally and on the clipboard) separate from OCR.
+
+**Decision:** Screenshot actions (`Super+Shift+S/W/F/M`) save a PNG to
+`$XDG_PICTURES_DIR/clipshot`, copy image/png to the clipboard, and create an image item with a
+thumbnail, local path and OCR text. OCR is a single region action (`Super+Shift+O`) that copies
+the extracted text and creates a text-only item without saving an image.
+
+**Consequences:** The original screenshot lives on disk (0600) and its path in SQLite; the
+database never holds the full image. The history window renders thumbnails and opens a
+full-image preview from the saved path. Image embedding is attempted first, then OCR text is
+used as the vector fallback until the mmproj incompatibility is resolved.

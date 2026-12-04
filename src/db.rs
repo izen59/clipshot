@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS items (
     kind       TEXT NOT NULL CHECK (kind IN ('text', 'image')),
     text       TEXT,
     thumb      BLOB,
+    path       TEXT,
     sha256     TEXT NOT NULL UNIQUE,
     pinned     INTEGER NOT NULL DEFAULT 0
 );
@@ -50,7 +51,6 @@ CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF text ON items BEGIN
     INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
 END;
 
-PRAGMA user_version = 1;
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,8 @@ pub struct Item {
     pub source_app: Option<String>,
     pub kind: String,
     pub text: Option<String>,
+    pub thumb: Option<Vec<u8>>,
+    pub path: Option<String>,
     pub pinned: bool,
 }
 
@@ -99,6 +101,16 @@ impl Db {
         conn.execute_batch(SCHEMA)
             .context("migrating database schema")?;
 
+        let has_path: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'path'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_path == 0 {
+            conn.execute("ALTER TABLE items ADD COLUMN path TEXT", [])?;
+        }
+        conn.pragma_update(None, "user_version", 2)?;
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -112,7 +124,7 @@ impl Db {
 
     pub fn insert_text(&self, text: &str, source_app: Option<&str>) -> Result<(i64, bool)> {
         let hash = sha256_hex(text.as_bytes());
-        self.upsert(now_ms(), source_app, "text", Some(text), None, &hash)
+        self.upsert(now_ms(), source_app, "text", Some(text), None, None, &hash)
     }
 
     pub fn insert_image(
@@ -121,10 +133,12 @@ impl Db {
         thumb: Option<&[u8]>,
         text: Option<&str>,
         source_app: Option<&str>,
+        path: Option<&str>,
     ) -> Result<(i64, bool)> {
-        self.upsert(now_ms(), source_app, "image", text, thumb, sha256)
+        self.upsert(now_ms(), source_app, "image", text, thumb, path, sha256)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn upsert(
         &self,
         ts: i64,
@@ -132,14 +146,15 @@ impl Db {
         kind: &str,
         text: Option<&str>,
         thumb: Option<&[u8]>,
+        path: Option<&str>,
         sha256: &str,
     ) -> Result<(i64, bool)> {
         let conn = self.connection()?;
 
         conn.execute(
-            "INSERT OR IGNORE INTO items (ts, source_app, kind, text, thumb, sha256)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![ts, source_app, kind, text, thumb, sha256],
+            "INSERT OR IGNORE INTO items (ts, source_app, kind, text, thumb, path, sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![ts, source_app, kind, text, thumb, path, sha256],
         )?;
         let inserted = conn.changes() == 1;
 
@@ -162,7 +177,7 @@ impl Db {
     pub fn recent(&self, limit: u32) -> Result<Vec<Item>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
-            "SELECT id, ts, source_app, kind, text, pinned
+            "SELECT id, ts, source_app, kind, text, pinned, thumb, path
              FROM items
              ORDER BY pinned DESC, ts DESC
              LIMIT ?1",
@@ -179,7 +194,7 @@ impl Db {
 
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
-            "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned
+            "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned, i.thumb, i.path
              FROM items_fts
              JOIN items i ON i.id = items_fts.rowid
              WHERE items_fts MATCH ?1
@@ -273,8 +288,9 @@ impl Db {
 
     pub fn items_by_ids(&self, ids: &[i64]) -> Result<Vec<Item>> {
         let conn = self.connection()?;
-        let mut stmt =
-            conn.prepare("SELECT id, ts, source_app, kind, text, pinned FROM items WHERE id = ?1")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, source_app, kind, text, pinned, thumb, path FROM items WHERE id = ?1",
+        )?;
         let mut items = Vec::with_capacity(ids.len());
 
         for id in ids {
@@ -326,6 +342,8 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         kind: row.get(3)?,
         text: row.get(4)?,
         pinned: row.get::<_, i64>(5)? != 0,
+        thumb: row.get(6)?,
+        path: row.get(7)?,
     })
 }
 
@@ -417,10 +435,22 @@ mod tests {
     fn images_dedupe_by_hash() {
         let db = Db::open_in_memory().unwrap();
         let (id1, new1) = db
-            .insert_image("abc", Some(b"thumb"), Some("text"), None)
+            .insert_image(
+                "abc",
+                Some(b"thumb"),
+                Some("text"),
+                None,
+                Some("/tmp/x.png"),
+            )
             .unwrap();
         let (id2, new2) = db
-            .insert_image("abc", Some(b"thumb"), Some("text"), None)
+            .insert_image(
+                "abc",
+                Some(b"thumb"),
+                Some("text"),
+                None,
+                Some("/tmp/x.png"),
+            )
             .unwrap();
         assert!(new1);
         assert!(!new2);

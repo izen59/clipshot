@@ -14,6 +14,7 @@ use crate::secrets::SecretFilter;
 pub enum UiCommand {
     ShowHistory(Option<String>),
     Capture(CaptureMode),
+    OcrRegion,
     SetPaused(bool),
     SetPinned(String, bool),
     Forget(String),
@@ -69,19 +70,40 @@ impl AppHandle {
         self.send(UiCommand::ShowHistory(query));
     }
 
-    pub fn capture(&self, mode: CaptureMode) {
-        eprintln!("clipshot: capture requested ({})", mode.as_str());
+    /// A screenshot: save the PNG locally, copy the image to the clipboard,
+    /// OCR it for history text, and add an image row.
+    pub fn screenshot(&self, mode: CaptureMode) {
+        eprintln!("clipshot: screenshot requested ({})", mode.as_str());
         self.send(UiCommand::Capture(mode));
 
         let handle = self.clone();
         self.runtime.spawn(async move {
             match crate::capture::capture(mode).await {
                 Ok(bytes) => {
-                    if let Err(error) = handle.ingest_capture(mode, bytes).await {
-                        eprintln!("clipshot: capture ingest failed: {error}");
+                    if let Err(error) = handle.ingest_screenshot(mode, bytes).await {
+                        eprintln!("clipshot: screenshot ingest failed: {error}");
                     }
                 }
-                Err(error) => eprintln!("clipshot: capture failed: {error}"),
+                Err(error) => eprintln!("clipshot: screenshot failed: {error}"),
+            }
+        });
+    }
+
+    /// OCR only: no image is saved and no image row is created. The text is
+    /// copied to the clipboard and stored as a text history entry.
+    pub fn ocr_region(&self) {
+        eprintln!("clipshot: OCR region requested");
+        self.send(UiCommand::OcrRegion);
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            match crate::capture::capture(CaptureMode::Region).await {
+                Ok(bytes) => {
+                    if let Err(error) = handle.ingest_ocr(bytes).await {
+                        eprintln!("clipshot: OCR ingest failed: {error}");
+                    }
+                }
+                Err(error) => eprintln!("clipshot: OCR capture failed: {error}"),
             }
         });
     }
@@ -137,16 +159,27 @@ impl AppHandle {
         matched
     }
 
-    async fn ingest_capture(&self, mode: CaptureMode, bytes: Vec<u8>) -> anyhow::Result<()> {
+    async fn ingest_screenshot(&self, mode: CaptureMode, bytes: Vec<u8>) -> anyhow::Result<()> {
         let (width, height) = image::load_from_memory(&bytes)
             .map(|image| (image.width(), image.height()))
             .unwrap_or((0, 0));
+        let sha256 = crate::db::sha256_hex(&bytes);
+
+        let saved_path = match save_screenshot(&self.paths, &bytes, &sha256) {
+            Ok(path) => {
+                eprintln!("clipshot: screenshot saved to {}", path.display());
+                Some(path)
+            }
+            Err(error) => {
+                eprintln!("clipshot: saving screenshot failed: {error}");
+                None
+            }
+        };
+
         let thumb_bytes = bytes.clone();
         let thumbnail = tokio::task::spawn_blocking(move || make_thumbnail(&thumb_bytes))
             .await
             .map_err(|error| anyhow::anyhow!("thumbnail task failed: {error}"))??;
-
-        let sha256 = crate::db::sha256_hex(&bytes);
 
         let paths = self.paths.clone();
         let ocr_bytes = bytes.clone();
@@ -166,32 +199,93 @@ impl AppHandle {
             }
         };
 
-        let source_app = None;
-        let (id, is_new) =
-            self.db
-                .insert_image(&sha256, Some(&thumbnail), text.as_deref(), source_app)?;
+        let path_text = saved_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        let (id, is_new) = self.db.insert_image(
+            &sha256,
+            Some(&thumbnail),
+            text.as_deref(),
+            None,
+            path_text.as_deref(),
+        )?;
 
-        if let Some(text) = &text {
-            if let Err(error) = self.set_clipboard_text(text).await {
-                eprintln!("clipshot: setting capture text on clipboard failed: {error}");
-            }
+        if let Err(error) = self.set_clipboard_image(&bytes).await {
+            eprintln!("clipshot: setting screenshot on clipboard failed: {error}");
         }
 
         eprintln!(
-            "clipshot: stored capture {id} (new={is_new}, mode={}, size={width}x{height}, bytes={}, ocr={}, ocr_ms={ocr_ms})",
+            "clipshot: stored screenshot {id} (new={is_new}, mode={}, size={width}x{height}, bytes={}, ocr={}, ocr_ms={ocr_ms})",
             mode.as_str(),
             bytes.len(),
             text.is_some()
         );
 
-        if let Some(text) = text {
-            if is_new || !self.db.has_vector(id)? {
-                self.embed_item(id, text);
-            }
+        if is_new || !self.db.has_vector(id)? {
+            self.embed_image_item(id, bytes, text);
         }
 
         self.send(UiCommand::Refresh);
         Ok(())
+    }
+
+    async fn ingest_ocr(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let paths = self.paths.clone();
+        let ocr_started = Instant::now();
+        let text = tokio::task::spawn_blocking(move || crate::ocr::recognize(&paths, &bytes))
+            .await
+            .map_err(|error| anyhow::anyhow!("OCR task failed: {error}"))??;
+        let ocr_ms = ocr_started.elapsed().as_millis();
+
+        if text.trim().is_empty() {
+            eprintln!("clipshot: OCR produced no text; nothing stored");
+            return Ok(());
+        }
+
+        let (id, is_new) = self.db.insert_text(&text, None)?;
+        self.set_clipboard_text(&text).await?;
+        eprintln!(
+            "clipshot: stored OCR text {id} (new={is_new}, bytes={}, ocr_ms={ocr_ms})",
+            text.len()
+        );
+
+        if is_new || !self.db.has_vector(id)? {
+            self.embed_item(id, text);
+        }
+
+        self.send(UiCommand::Refresh);
+        Ok(())
+    }
+
+    fn embed_image_item(&self, id: i64, png: Vec<u8>, text: Option<String>) {
+        let db = self.db.clone();
+        let infer = self.infer.clone();
+        self.runtime.spawn(async move {
+            match infer.embed_image(&png).await {
+                Ok(vector) => {
+                    if let Err(error) = db.set_vector(id, &vector) {
+                        eprintln!("clipshot: storing image vector failed: {error}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("clipshot: image embedding unavailable ({error}); using OCR text");
+                    if let Some(text) = text {
+                        match infer.embed_document(&text).await {
+                            Ok(vector) => {
+                                if let Err(error) = db.set_vector(id, &vector) {
+                                    eprintln!(
+                                        "clipshot: storing OCR fallback vector failed: {error}"
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("clipshot: text embedding failed: {error}");
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
 
     async fn set_clipboard_text(&self, text: &str) -> anyhow::Result<()> {
@@ -204,6 +298,19 @@ impl AppHandle {
         )
         .await?;
         let _: () = proxy.call("SetClipboardText", &(text.to_owned(),)).await?;
+        Ok(())
+    }
+
+    async fn set_clipboard_image(&self, png: &[u8]) -> anyhow::Result<()> {
+        let connection = zbus::Connection::session().await?;
+        let proxy = zbus::Proxy::new(
+            &connection,
+            crate::EXT_SERVICE,
+            crate::EXT_PATH,
+            crate::EXT_IFACE,
+        )
+        .await?;
+        let _: () = proxy.call("SetClipboardImage", &(png.to_vec(),)).await?;
         Ok(())
     }
 
@@ -261,6 +368,30 @@ impl AppHandle {
     pub fn db(&self) -> &Arc<Db> {
         &self.db
     }
+}
+
+fn save_screenshot(
+    paths: &Paths,
+    bytes: &[u8],
+    sha256: &str,
+) -> anyhow::Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = paths.screenshots_dir();
+    std::fs::create_dir_all(&dir)?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let path = dir.join(format!(
+        "clipshot-{ms}-{}.png",
+        &sha256[..8.min(sha256.len())]
+    ));
+    std::fs::write(&path, bytes)?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    Ok(path)
 }
 
 fn make_thumbnail(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -377,25 +508,31 @@ pub struct AppInterface {
 impl AppInterface {
     #[zbus(name = "Capture")]
     async fn capture(&self) -> zbus::fdo::Result<()> {
-        self.handle.capture(CaptureMode::Region);
+        self.handle.screenshot(CaptureMode::Region);
         Ok(())
     }
 
     #[zbus(name = "CaptureWindow")]
     async fn capture_window(&self) -> zbus::fdo::Result<()> {
-        self.handle.capture(CaptureMode::Window);
+        self.handle.screenshot(CaptureMode::Window);
         Ok(())
     }
 
     #[zbus(name = "CaptureScreen")]
     async fn capture_screen(&self) -> zbus::fdo::Result<()> {
-        self.handle.capture(CaptureMode::Screen);
+        self.handle.screenshot(CaptureMode::Screen);
         Ok(())
     }
 
     #[zbus(name = "CaptureMonitor")]
     async fn capture_monitor(&self) -> zbus::fdo::Result<()> {
-        self.handle.capture(CaptureMode::Monitor);
+        self.handle.screenshot(CaptureMode::Monitor);
+        Ok(())
+    }
+
+    #[zbus(name = "OcrRegion")]
+    async fn ocr_region(&self) -> zbus::fdo::Result<()> {
+        self.handle.ocr_region();
         Ok(())
     }
 
