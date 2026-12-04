@@ -15,7 +15,9 @@ const DET_LONG_SIDE_MEDIUM: f32 = 1280.0;
 const DET_LONG_SIDE_LARGE: f32 = 1600.0;
 pub const REC_HEIGHT: u32 = 48;
 pub const REC_MIN_WIDTH: u32 = 320;
-pub const REC_MAX_WIDTH: u32 = 960;
+/// PP-OCRv6's deployment config allows dynamic widths up to 3200. A long line
+/// compressed to 960 px loses whole characters; 3200 keeps small UI text legible.
+pub const REC_MAX_WIDTH: u32 = 3200;
 pub const REC_CLASSES: usize = 18_710; // 18,708 dictionary entries + blank + space
 
 const DET_THRESHOLD: f32 = 0.2;
@@ -177,8 +179,7 @@ impl Ocr {
             return Ok(None);
         }
 
-        let natural = (REC_HEIGHT as f32 * width as f32 / height as f32).round() as u32;
-        let target_w = natural.clamp(REC_MIN_WIDTH, REC_MAX_WIDTH);
+        let target_w = rec_target_width(width, height);
         let resized = image::imageops::resize(&crop, target_w, REC_HEIGHT, FilterType::Triangle);
         let input = rec_input(&resized, target_w);
 
@@ -262,6 +263,17 @@ impl Ocr {
         }
         Ok(Some(trimmed))
     }
+}
+
+/// Width the recognizer crop is resized to. Preserve the aspect ratio but never
+/// let a long line fall below the model's usable resolution: 960 px squashed a
+/// 1024 px line enough to drop characters.
+fn rec_target_width(width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 {
+        return REC_MIN_WIDTH;
+    }
+    let natural = (REC_HEIGHT as f32 * width as f32 / height as f32).round() as u32;
+    natural.clamp(REC_MIN_WIDTH, REC_MAX_WIDTH)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -448,4 +460,20 @@ fn find_boxes(
     boxes.sort_by(|a, b| a.y.cmp(&b.y).then_with(|| a.x.cmp(&b.x)));
     boxes.truncate(MAX_BOXES);
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_small_text_keeps_recognition_resolution() {
+        // A 1024 px line of 13 px text has a ~12 px detector crop. The old
+        // 960 px cap compressed it 4x and lost characters.
+        assert_eq!(rec_target_width(1024, 12), REC_MAX_WIDTH);
+        assert_eq!(rec_target_width(1024, 32), 1536);
+        assert_eq!(rec_target_width(100, 20), 320);
+        assert_eq!(rec_target_width(0, 12), REC_MIN_WIDTH);
+        assert_eq!(rec_target_width(1024, 0), REC_MIN_WIDTH);
+    }
 }

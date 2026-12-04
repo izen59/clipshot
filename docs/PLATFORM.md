@@ -229,7 +229,11 @@ PP-OCRv6 small det+rec, 4 ORT threads, release build:
 - 1280×800 full screen capture: **~750 ms**
 - 1232×668 window capture: **~470 ms**
 - det long side adapts: 800 for small regions, 1280 for ≥1200, 1600 for ≥2000
-- rec width clamped to [320, 960], confidence-filtered, single-glyph lines dropped
+- rec width clamped to [320, 3200] (the model's deployment maximum), confidence-filtered,
+  single-glyph lines dropped. A 960 px cap compressed a 1024 px/13 px line enough to drop
+  characters; 3200 px is correct.
+- synthetic 1024×186 13 px paragraph: 100% character accuracy after the width fix (the same
+  image scored 30% at 960 px)
 - `cargo run --release --no-default-features --example ocr_probe -- IMAGE` reproduces the fixture.
 
 Confidence filtering matters for full-screen/window captures: without it the recognizer emits

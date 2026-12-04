@@ -60,11 +60,14 @@ English / 57.6 screen; v6-small scores 93.3 / 79.7. Medium det costs 62 MB and +
 English; medium rec costs 76 MB and is per-line.
 
 **Decision:** Official PP-OCRv6 small det (9.9 MB) + small rec (21.2 MB) + v6 dict. Det long
-side 800; rec height 48, aspect-preserving width clamped to [320, 960]; 4 ORT threads.
+side 800; rec height 48, aspect-preserving width clamped to [320, 3200]; 4 ORT threads.
 
-**Consequences:** Measured ~0.47 s for a dense 16-line 800×600 region, ~0.27 s for a paragraph.
-Squashing wide lines to 320 px fails, so the width clamp is mandatory. Medium/tiny tiers are a
-future config choice, not v1.
+**Consequences:** Measured ~0.47 s for a dense 16-line 800×600 region, ~0.27 s for a paragraph,
+and ~0.56 s warm for a 1024×186 13 px paragraph. Squashing wide lines to 320 px fails; the
+original 960 px cap also failed because it still compressed a 1000 px line 3-4x and dropped
+whole characters (`remaining` → `remaing`). 3200 px is PP-OCRv6's documented dynamic maximum
+and restores that fixture to 100% character accuracy. Medium/tiny tiers are a future config
+choice, not v1.
 
 ## ADR-006 — Embeddings in v1, VLM deferred
 

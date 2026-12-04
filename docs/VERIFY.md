@@ -198,8 +198,10 @@ Performance:
 journalctl --user -u clipshot -n 50 | grep -i ocr
 ```
 
-Target: <500 ms. Measured reference on the target CPU: det ~76 ms at 800 long side;
-rec ~7/15/25 ms per line at 320/640/960 width.
+Target: <500 ms for a paragraph. Measured reference on the target CPU: det ~76 ms at 800
+long side; warm end-to-end ~0.56 s for a 1024×186 13 px paragraph and ~0.50 s for a
+3800×158 13 px paragraph, including model load amortisation. If a 13 px paragraph drops
+letters, check `REC_MAX_WIDTH` in `src/ocr.rs`; it must stay 3200, not 960.
 
 ## 6. S4 — embeddings
 

@@ -170,8 +170,9 @@ Never move large images through JSON; D-Bus `ay` is fine.
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official
   revision `bfcd298762` also works, but do not switch to the official `main`. If the projector
   is missing, `embed_image` falls back to OCR text.
-- OCR rec width matters: 320 px on a wide line fails; clamp aspect-preserving width to
-  [320, 960] (see `src/ocr.rs`).
+- OCR rec width matters: keep the aspect-preserving width clamp at [320, 3200] (see
+  `src/ocr.rs`). At 960 px a 1000 px-wide 13 px line is compressed 3-4x and drops whole
+  characters; 3200 px is PP-OCRv6's deployment maximum and restores small UI text.
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.
 - FTS5 external-content tables need the insert/delete/update triggers in `db.rs`; do not
   insert into `items_fts` manually alongside them.
