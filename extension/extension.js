@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
@@ -20,9 +21,10 @@ const KEYBINDINGS = [
   'capture-monitor-hotkey',
 ];
 
+const ClipshotIndicator = GObject.registerClass(
 class ClipshotIndicator extends PanelMenu.Button {
-  constructor(extension) {
-    super(0.0, 'clipshot', false);
+  _init(extension) {
+    super._init(0.0, 'clipshot', false);
 
     this._extension = extension;
     this._settings = extension.getSettings();
@@ -130,7 +132,7 @@ class ClipshotIndicator extends PanelMenu.Button {
     this.disableKeybindings();
     super.destroy();
   }
-}
+});
 
 export default class ClipshotExtension extends Extension {
   enable() {

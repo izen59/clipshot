@@ -74,7 +74,9 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
         }
     });
 
-    app.run();
+    // Pass only the program name: our own CLI flags were parsed above and must
+    // not be handled by GApplication (it rejects unknown options like --hidden).
+    app.run_with_args(&["clipshot"]);
     Ok(())
 }
 
@@ -152,12 +154,18 @@ fn doctor(paths: &Paths) -> Result<()> {
         gtk::minor_version(),
         gtk::micro_version()
     );
-    println!(
-        "libadwaita: {}.{}.{}",
-        adw::major_version(),
-        adw::minor_version(),
-        adw::micro_version()
-    );
+
+    // libadwaita asserts that GTK is initialized before its version functions.
+    if gtk::init().is_ok() {
+        println!(
+            "libadwaita: {}.{}.{}",
+            adw::major_version(),
+            adw::minor_version(),
+            adw::micro_version()
+        );
+    } else {
+        println!("libadwaita: unknown (GTK could not initialize; no display?)");
+    }
     println!(
         "gnome-shell: {}",
         command_line("gnome-shell", &["--version"])

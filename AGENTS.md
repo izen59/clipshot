@@ -149,6 +149,14 @@ Never move large images through JSON; D-Bus `ay` is fine.
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.
 - FTS5 external-content tables need the insert/delete/update triggers in `db.rs`; do not
   insert into `items_fts` manually alongside them.
+- `GApplication` parses process arguments. Parse clipshot's own flags first and pass only the
+  program name to `run_with_args(&["clipshot"])`; otherwise `--hidden` aborts startup with
+  `Unknown option --hidden`.
+- GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
+  A plain `constructor()` on `PanelMenu.Button` throws
+  `Tried to construct an object without a GType`.
+- libadwaita's version functions assert that GTK is initialized. `--doctor` calls
+  `gtk::init()` before querying `adw::major_version()`.
 
 ## Reporting
 
