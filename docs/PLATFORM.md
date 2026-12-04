@@ -162,7 +162,9 @@ The portal cannot capture an arbitrary window; window/monitor modes must use the
   - `notify_keyval(timestamp, keyval, state)` or `notify_key(keycode, state)`;
   - timestamps are microseconds: `Clutter.get_current_event_time() * 1000`.
 
-GCH uses Shift+Insert keycodes (42/110); Pano uses Ctrl+V keyvals. Both must be measured at M2.
+GCH uses Shift+Insert keycodes (42/110); Pano uses Ctrl+V keyvals. In the nested key-catcher
+test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses keycodes
+(29/47) and the schema default is Shift+Insert.
 
 ## ONNX Runtime
 

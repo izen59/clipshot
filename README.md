@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: S0–S4 implemented.** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, PP-OCRv6 OCR, EmbeddingGemma-2 + llama-server supervision, and hybrid FTS/vector search are in place. Screen/window capture, OCR and semantic search pass the nested harness; paste across the four-app M2 matrix and real-session region capture still need manual verification. The VLM table action is post-v1. See `docs/VERIFY.md`.
+> **Status: v1 feature-complete (S0–S4).** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, PP-OCRv6 OCR, EmbeddingGemma-2 + llama-server supervision, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. The nested harness verifies capture, OCR, semantic search, pin/forget/pause and Shift+Insert paste injection. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -66,6 +66,16 @@ artifacts. The outer session is untouched.
 Extension modules are still cached per shell process, so one logout/login is needed when you
 want the **real** session to load updated extension code. Use the nested harness for iteration;
 log out only when a change is ready to keep.
+
+Paste injection has its own focused harness:
+
+```bash
+./scripts/dev-nested-paste.sh
+```
+
+It starts a GTK entry inside the nested shell, calls the extension `Paste`, and verifies the
+text arrived. The schema default is **Shift+Insert** because it works in terminals, GTK and Qt;
+`ctrl+v` is still selectable.
 
 ## Models
 

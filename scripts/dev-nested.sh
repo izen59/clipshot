@@ -127,8 +127,32 @@ done
 
 echo "--- semantic search"
 SEARCH="$(busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su 'port already in use' 10)"
-echo "$SEARCH"
-echo "$SEARCH" | grep -q EADDRINUSE || fail "semantic search did not return EADDRINUSE"
+if echo "$SEARCH" | grep -q EADDRINUSE; then
+    echo "semantic search: PASS (EADDRINUSE found)"
+else
+    fail "semantic search did not return EADDRINUSE"
+fi
+
+echo "--- pause/pin/forget"
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Pause
+busctl --user get-property org.clipshot.App /org/clipshot/App org.clipshot.App Paused
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Resume
+id="$(sqlite3 "$DATA/clipshot/clip.db" 'select id from items order by ts desc limit 1;')"
+[ -n "$id" ] || fail "no item id for pin/forget"
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Pinned sb "$id" true
+for _ in $(seq 1 20); do
+    pinned="$(sqlite3 "$DATA/clipshot/clip.db" "select pinned from items where id=$id;")"
+    [ "$pinned" = "1" ] && break
+    sleep 0.1
+done
+[ "$pinned" = "1" ] || fail "pin did not persist"
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Forget s "$id"
+for _ in $(seq 1 20); do
+    remaining="$(sqlite3 "$DATA/clipshot/clip.db" "select count(*) from items where id=$id;")"
+    [ "$remaining" = "0" ] && break
+    sleep 0.1
+done
+[ "$remaining" = "0" ] || fail "forget did not delete item"
 
 echo "--- app log"
 grep 'clipshot:' "$TMP/app.log" | tail -25 || true

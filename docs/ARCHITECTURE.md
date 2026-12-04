@@ -130,8 +130,8 @@ After capture: hash → insert image item → downscaled thumbnail + OCR text �
 6. Extension injects the configured shortcut via
    `Clutter.VirtualInputDevice` (timestamp `Clutter.get_current_event_time() * 1000`).
 
-Ctrl+V and Shift+Insert are both implemented for evaluation; Shift+Insert is the more
-universal terminal/GTK/Qt choice and is the fallback if Ctrl+V fails in terminals.
+Shift+Insert is the default: the nested key-catcher test proved it works, while Ctrl+V via
+keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the schema.
 
 ## Search (S2 FTS, S4 hybrid)
 

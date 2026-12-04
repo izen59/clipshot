@@ -56,7 +56,7 @@ src/capture.rs    CaptureMode and extension capture proxy
 examples/ocr_probe.rs    dev-only OCR timing/accuracy probe
 examples/embed_probe.rs  dev-only llama-server/vector probe
 extension/        GJS shell extension, settings schema, stylesheet
-scripts/          fetch-models, fetch-llama, install
+scripts/          fetch-models, fetch-llama, install, dev-nested, dev-nested-paste
 packaging/        clipshot.service
 docs/             architecture, decisions, platform, verify, security
 ```
@@ -87,6 +87,7 @@ For extension changes, prefer the nested harness instead of logging out:
 ```bash
 cargo build --release --features gui
 ./scripts/dev-nested.sh
+./scripts/dev-nested-paste.sh
 ```
 
 It uses a private D-Bus/Wayland session, temporary app data, and the real models. Ubuntu
@@ -100,9 +101,9 @@ One logout/login is still required for the real session to load changed extensio
 |---|---|---|
 | S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | complete |
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
-| S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | implemented; paste matrix pending |
-| S3 | capture modes + PP-OCRv6 + clipboard text | implemented; nested harness passes; real-session check pending |
-| S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | implemented; nested semantic check passes |
+| S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | implemented; Shift+Insert injection verified; four-app matrix pending |
+| S3 | capture modes + PP-OCRv6 + clipboard text | implemented; nested harness passes; real-session region check pending |
+| S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | implemented; nested semantic + backfill checks pass |
 | S5 | deferred VLM/table action | out of v1 |
 
 Definition of done for every stage:

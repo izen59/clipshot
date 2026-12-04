@@ -30,8 +30,8 @@
       <summary>Include the pointer in full screen and window captures</summary>
     </key>
     <key name="paste-shortcut" type="s">
-      <default>'ctrl+v'</default>
-      <summary>Paste shortcut sent by the extension: ctrl+v or shift+insert</summary>
+      <default>'shift+insert'</default>
+      <summary>Paste shortcut sent by the extension: shift+insert or ctrl+v</summary>
     </key>
   </schema>
 </schemalist>

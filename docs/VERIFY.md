@@ -121,6 +121,15 @@ Target: the call returns in <50 ms. Then the real manual matrix:
 | Firefox | must pass | must pass |
 | VS Code | must pass | must pass |
 
+Automated injection check (no logout):
+
+```bash
+./scripts/dev-nested-paste.sh
+```
+
+Expected: `PASS: shift+insert paste injection` and `items after self-copy suppression: 0`.
+The real four-app matrix above still needs the real session.
+
 Also verify:
 
 - after paste, no duplicate history row was created by clipshot's own write;

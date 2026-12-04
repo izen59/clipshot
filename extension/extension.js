@@ -48,6 +48,7 @@ const INTERFACE_XML = `<node>
     <method name="Paste">
       <arg type="s" direction="in" name="text"/>
     </method>
+    <method name="RememberFocus"/>
     <method name="CaptureRegion">
       <arg type="ay" direction="out" name="data"/>
     </method>
@@ -361,6 +362,12 @@ class ClipboardService {
       return;
     }
 
+    if (methodName === 'RememberFocus') {
+      this.rememberFocus();
+      invocation.return_value(null);
+      return;
+    }
+
     if (methodName === 'CaptureRegion') {
       this._captureAndReply('region', invocation);
       return;
@@ -558,6 +565,9 @@ class ClipboardService {
   }
 
   _schedulePaste() {
+    console.log(
+      `clipshot: paste scheduled, target=${this._targetWindow?.get_wm_class?.() ?? 'none'}`
+    );
     if (this._targetWindow) {
       try {
         this._targetWindow.activate(global.get_current_time());
@@ -580,30 +590,43 @@ class ClipboardService {
     const wmClass = focus?.get_wm_class?.()?.toLowerCase?.() ?? '';
     if (!focus || wmClass === 'clipshot') {
       // The GTK popup did not relinquish focus; do not paste into ourselves.
-      console.debug('clipshot: paste aborted, popup still focused');
+      console.log(`clipshot: paste aborted, focus=${wmClass || 'none'}`);
       return;
     }
 
-    if (!this._virtualKeyboard) {
-      this._virtualKeyboard = global.stage.context
-        .get_backend()
-        .get_default_seat()
-        .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    try {
+      if (!this._virtualKeyboard) {
+        this._virtualKeyboard = global.stage.context
+          .get_backend()
+          .get_default_seat()
+          .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+      }
+    } catch (error) {
+      console.error(`clipshot: virtual keyboard failed: ${error}`);
+      return;
     }
 
-    const time = Clutter.get_current_event_time() * 1000;
+    // A D-Bus-triggered paste has no current event; use the monotonic clock
+    // (microseconds, same epoch Clutter expects) instead of a zero timestamp.
+    const time = GLib.get_monotonic_time();
     const shortcut = this._settings.get_string('paste-shortcut');
+    console.log(
+      `clipshot: injecting ${shortcut} into ${wmClass} at ${time}`
+    );
 
-    if (shortcut === 'shift+insert') {
+    if (shortcut === 'ctrl+v') {
+      // Linux keycodes: KEY_LEFTCTRL=29, KEY_V=47. Keycodes are more reliable
+      // through a virtual device than keyvals on this Shell build.
+      this._virtualKeyboard.notify_key(time, 29, Clutter.KeyState.PRESSED);
+      this._virtualKeyboard.notify_key(time, 47, Clutter.KeyState.PRESSED);
+      this._virtualKeyboard.notify_key(time, 47, Clutter.KeyState.RELEASED);
+      this._virtualKeyboard.notify_key(time, 29, Clutter.KeyState.RELEASED);
+    } else {
+      // Default: Shift+Insert (works in terminals, GTK and Qt).
       this._virtualKeyboard.notify_key(time, 42, Clutter.KeyState.PRESSED);
       this._virtualKeyboard.notify_key(time, 110, Clutter.KeyState.PRESSED);
       this._virtualKeyboard.notify_key(time, 110, Clutter.KeyState.RELEASED);
       this._virtualKeyboard.notify_key(time, 42, Clutter.KeyState.RELEASED);
-    } else {
-      this._virtualKeyboard.notify_keyval(time, Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
-      this._virtualKeyboard.notify_keyval(time, Clutter.KEY_v, Clutter.KeyState.PRESSED);
-      this._virtualKeyboard.notify_keyval(time, Clutter.KEY_v, Clutter.KeyState.RELEASED);
-      this._virtualKeyboard.notify_keyval(time, Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
     }
   }
 }

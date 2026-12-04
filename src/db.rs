@@ -286,6 +286,18 @@ impl Db {
         Ok(items)
     }
 
+    pub fn has_vector(&self, id: i64) -> Result<bool> {
+        let conn = self.connection()?;
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM vectors WHERE item_id = ?1",
+                params![id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     pub fn items_without_vectors(&self, limit: u32) -> Result<Vec<(i64, String)>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
@@ -428,6 +440,8 @@ mod tests {
         assert_eq!(hits[0].0, a);
         assert!((hits[0].1 - 1.0).abs() < 1e-6);
         assert_eq!(db.items_by_ids(&[b, a]).unwrap()[0].id, b);
+        assert!(db.has_vector(a).unwrap());
+        assert!(!db.has_vector(9999).unwrap());
     }
 
     #[test]

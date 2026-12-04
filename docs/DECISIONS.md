@@ -137,10 +137,12 @@ HiDPI/multi-monitor must be verified on real hardware in S3.
 
 **Context:** GCH uses Shift+Insert keycodes; Pano uses Ctrl+V keyvals; the brief says Ctrl+V.
 
-**Decision:** Implement both, configurable in the extension schema (`paste-shortcut`). Pick the
-default after the M2 matrix on Text Editor, GNOME Terminal, Firefox and VS Code.
+**Decision:** Implement both, configurable in the extension schema (`paste-shortcut`). The
+nested key-catcher test showed Shift+Insert works and Ctrl+V via keyvals did not; both now use
+Linux keycodes, and **Shift+Insert is the default**. It works in terminals, GTK and Qt.
 
-**Consequences:** No guessing. Terminals are the likely failure case for Ctrl+V.
+**Consequences:** Ctrl+V remains available in the schema, but Shift+Insert is the reliable
+choice for the four-app M2 matrix.
 
 ## ADR-013 — Secrets filtering at two layers
 

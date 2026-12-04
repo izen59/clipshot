@@ -181,7 +181,9 @@ impl AppHandle {
         );
 
         if let Some(text) = text {
-            self.embed_item(id, text);
+            if is_new || !self.db.has_vector(id)? {
+                self.embed_item(id, text);
+            }
         }
 
         self.send(UiCommand::Refresh);
@@ -335,7 +337,9 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         "clipshot: stored text item {id} (new={is_new}, bytes={})",
         text.len()
     );
-    handle.embed_item(id, text);
+    if is_new || !handle.db.has_vector(id)? {
+        handle.embed_item(id, text);
+    }
     Ok(())
 }
 
