@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Every clipboard item is ingested — text or image. The manager keeps a full-resolution copy of each image under `$XDG_DATA_HOME/clipshot/images`, hardlinked from the screenshot when possible. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The nested harness verifies the whole flow. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
+> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Every clipboard item is ingested — text or image. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The nested harness verifies the whole flow. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -132,10 +132,11 @@ clipshot --doctor
 
 The panel icon exposes the same actions. Screenshot actions only save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
-The clipboard manager sees the new clipboard owner, pulls the image, keeps its own full-resolution
-copy under `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (hardlinked from the screenshot when
-possible, so no duplicate storage), and creates the history entry. This applies to any copied
-image, not just clipshot screenshots. Images are OCR'd for search indexing only — the history
+The clipboard manager sees the new clipboard owner, pulls the image, keeps its own independent
+byte-for-byte copy under `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (original format), and
+creates the history entry. This applies to any copied image, not just clipshot screenshots.
+Screenshots are therefore stored twice — once in Pictures, once in the manager — which is
+intentional: the manager is self-contained and unaffected by moving or deleting the Pictures file. Images are OCR'd for search indexing only — the history
 window shows `[image]`, never the OCR text — and are embedded for visual search. OCR region copies
 the extracted text and creates a text-only entry; it never saves the image. Unpinned image history
 is capped at 500 entries / 2 GiB and aged out oldest-first. Shortcuts are in
@@ -154,9 +155,9 @@ is capped at 500 entries / 2 GiB and aged out oldest-first. Shortcuts are in
 
 GNOME Wayland only. No X11/XWayland workarounds, no tray/StatusNotifierItem, no network
 beyond `127.0.0.1`, no annotation/upload features, no Flatpak. `~/Pictures/clipshot` holds the
-user-visible screenshots; the manager keeps its own full-resolution copies under app data. The
-database never holds image bytes: only a thumbnail, the managed path, OCR text for search, and a
-vector. The manager never displays the OCR text.
+user-visible screenshots; the manager keeps independent full-resolution copies under app data in
+their original format. The database never holds image bytes: only a thumbnail, the managed path,
+OCR text for search, and a vector. The manager never displays the OCR text.
 
 ## License
 

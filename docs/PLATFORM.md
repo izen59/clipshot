@@ -209,9 +209,9 @@ fall back to OCR-text vectors.
   `image/png` through `St.Clipboard.set_content`. Nothing else.
 - `SetClipboardImage` must not suppress `owner-changed`; the manager needs the notification.
   `_ignoreUntil` stays for `SetClipboardText`/`Paste` only.
-- Clipboard manager: pull formats/data, ingest text or image. Images get a full-resolution copy
-  at `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (`0600`), hardlinked from the Pictures file
-  when the hash matches, plus a WebP thumbnail, hidden OCR text and an image vector.
+- Clipboard manager: pull formats/data, ingest text or image. Images get an independent,
+  byte-for-byte copy at `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the
+  original format, plus a WebP thumbnail, hidden OCR text and an image vector. No hardlinks.
 - OCR region: selection → text only → clipboard text + text history row; no image file.
 - The history window shows thumbnails and opens a full-image preview from the managed path.
 

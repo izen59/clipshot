@@ -148,11 +148,13 @@ cargo build --release --features gui
 ./scripts/dev-nested.sh
 ```
 
-Expected: `PASS: nested screenshot/clipboard harness`, two saved Pictures PNGs, two
-manager-owned copies under `$XDG_DATA_HOME/clipshot/images`, clipboard image PASS, two image
-rows with OCR text, one image vector per image, `Search("port already in use")` returning a
-screenshot row, and `Forget` removing the manager copy while leaving the Pictures file. The
-script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
+Expected: `PASS: nested screenshot/clipboard harness`, two saved Pictures PNGs, three standalone
+manager-owned copies (two screenshots + one generic JPEG) under `$XDG_DATA_HOME/clipshot/images`,
+byte-for-byte and not hardlinks, clipboard image PASS, two image rows with OCR text, one image
+vector per image, `Search("port already in use")` returning a screenshot row, and `Forget`
+removing the manager copy while leaving the Pictures file. The generic JPEG must be stored with
+a `.jpg` extension even though the clipboard wrapper labels it `image/png`; the manager sniffs
+the real format. The script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
 rows as `[image]` even when OCR text is present, so the manager never displays it.
 
 Screenshot actions themselves perform no OCR. The clipboard manager OCRs the copied image for
@@ -180,7 +182,7 @@ Capture checks:
      manager-owned path under `~/.local/share/clipshot/images`, showing `[image]` — the OCR
      text is stored for search but must not be visible;
    - the thumbnail is visible in the list and clicking it opens the full-resolution preview;
-   - deleting or renaming the Pictures PNG does not break the preview (hardlinked copy);
+   - deleting or renaming the Pictures PNG does not break the preview (independent copy);
    - `Forget` removes the manager copy but leaves `~/Pictures/clipshot` alone;
    - focus returns to the app you were in.
 2. Non-screenshot image: copy an image in Firefox/Nautilus. A manager row appears with no

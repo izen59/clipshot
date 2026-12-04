@@ -125,13 +125,63 @@ saved="$(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' 2>/dev/null | w
 echo "$saved file(s)"
 [ "$saved" -ge 2 ] || fail "expected two saved screenshot files"
 
+echo "--- copied generic JPEG (no Pictures file)"
+python3 - "$TMP/generic.jpg" <<'PY'
+import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib
+
+pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 224, 224)
+pixbuf.fill(0xCC1E1EFF)
+pixbuf.savev(sys.argv[1], "jpeg", [], [])
+
+data = open(sys.argv[1], "rb").read()
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+bus.call_sync(
+    "org.clipshot.Shell",
+    "/org/clipshot/Shell",
+    "org.clipshot.Shell",
+    "SetClipboardImage",
+    GLib.Variant("(ay)", (data,)),
+    None,
+    Gio.DBusCallFlags.NONE,
+    -1,
+    None,
+)
+PY
+for _ in $(seq 1 40); do
+    [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image";' 2>/dev/null || echo 0)" -ge 3 ] && break
+    sleep 0.5
+done
+generic="$(sqlite3 "$DATA/clipshot/clip.db" "select count(*) from items where kind='image' and path like '%.jpg';")"
+[ "$generic" -ge 1 ] || fail "generic JPEG was not stored with its original extension"
+[ "$(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' | wc -l)" = 2 ] \
+    || fail "manager created a Pictures file for a generic clipboard image"
+
 echo "--- manager-owned image copies"
 managed_dir="$DATA/clipshot/images"
-managed="$(find "$managed_dir" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)"
+managed="$(find "$managed_dir" -maxdepth 1 -type f 2>/dev/null | wc -l)"
 echo "$managed full-resolution copy/copies"
-[ "$managed" -ge 2 ] || fail "manager did not keep full-resolution image copies"
+[ "$managed" -ge 3 ] || fail "manager did not keep full-resolution image copies"
 indexed="$(sqlite3 "$DATA/clipshot/clip.db" "select count(*) from items where kind='image' and path like '$managed_dir/%';")"
-[ "$indexed" -ge 2 ] || fail "image rows do not point at manager-owned copies"
+[ "$indexed" -ge 3 ] || fail "image rows do not point at manager-owned copies"
+
+# Every manager copy is a standalone, byte-for-byte copy with its recorded hash.
+while IFS='|' read -r path sha; do
+    [ -f "$path" ] || fail "managed image missing: $path"
+    [ "$(stat -c %h "$path")" = "1" ] || fail "managed image is hardlinked: $path"
+    actual="$(sha256sum "$path" | cut -d' ' -f1)"
+    [ "$actual" = "$sha" ] || fail "managed image bytes do not match its SHA-256"
+done < <(sqlite3 -separator '|' "$DATA/clipshot/clip.db" \
+    "select path, sha256 from items where kind='image' and path is not null;")
+
+# Each visible screenshot has a matching independent manager copy.
+for picture in "$TMP"/pictures/clipshot/*.png; do
+    hash="$(sha256sum "$picture" | cut -d' ' -f1)"
+    matches="$(sqlite3 "$DATA/clipshot/clip.db" "select count(*) from items where kind='image' and sha256='$hash' and path like '$managed_dir/%';")"
+    [ "$matches" -ge 1 ] || fail "saved screenshot has no manager copy: $picture"
+done
 
 echo "--- clipboard image formats"
 gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
@@ -148,7 +198,7 @@ done
 images="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image";')"
 vectors="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from vectors;')"
 echo "image rows=$images vectors=$vectors"
-[ "$images" -ge 2 ] || fail "expected two screenshot rows"
+[ "$images" -ge 3 ] || fail "expected two screenshots and one generic image"
 [ "$vectors" -ge "$images" ] || fail "screenshots were not embedded"
 
 echo "--- screenshots are OCR'd for search only"

@@ -29,7 +29,12 @@ fn main() -> anyhow::Result<()> {
         if let Some(path) = std::env::args().nth(1) {
             let bytes = std::fs::read(&path)?;
             let started = std::time::Instant::now();
-            let image = infer.embed_image(&bytes).await?;
+            let mime = if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            let image = infer.embed_image(&bytes, mime).await?;
             let dot: f32 = image.iter().zip(&query).map(|(a, b)| a * b).sum();
             println!(
                 "image embed: {:?}, dim={}, norm={:.6}, cosine_with_query={dot:.6}",

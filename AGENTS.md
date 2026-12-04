@@ -26,11 +26,11 @@ Operational contract for anyone (human or agent) changing clipshot.
   ingests text and images, OCRs images for search only, and embeds them. Never display image OCR
   text in the manager. The database never holds image bytes: only a thumbnail, the managed path,
   OCR text and a vector. OCR actions save no image.
-- **Images are manager-owned.** A copied image gets a full-resolution copy at
-  `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (`0600`); hardlink a matching
-  `~/Pictures/clipshot` screenshot instead of copying bytes. Unpinned image history is capped at
-  500 rows / 2 GiB and pruned oldest-first. `Forget` deletes the manager copy only, never the
-  user's Pictures file.
+- **Images are manager-owned.** A copied image gets an independent, byte-for-byte copy at
+  `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving its original format and
+  extension. Never hardlink it to `~/Pictures/clipshot`; duplicate storage is intentional so the
+  manager is self-contained. Unpinned image history is capped at 500 rows / 2 GiB and pruned
+  oldest-first. `Forget` deletes the manager copy only, never the user's Pictures file.
 - **Never log clipboard or OCR contents.** Log IDs, counts, paths, reasons, timings only.
 - **Do not add dependencies without asking.** Current approved additions: `regex`.
   `relm4` was intentionally removed in favour of plain `gtk4-rs`.

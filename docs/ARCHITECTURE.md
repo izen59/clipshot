@@ -128,10 +128,10 @@ Clipboard manager:
 `owner-changed` → `NotifyClipboardChanged` → `GetClipboardFormats`/`GetClipboardData` → text or
 image. Images win over text representations. For an image:
 
-1. normalize to PNG, SHA-256, dedupe;
-2. ensure `$XDG_DATA_HOME/clipshot/images/<sha256>.png` (`0600`), hardlinking the matching
-   `~/Pictures/clipshot` file when the hash suffix matches (full hash verified), otherwise
-   writing the bytes;
+1. SHA-256 over the exact clipboard bytes, dedupe;
+2. sniff the real format and write an independent copy to
+   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the original bytes and
+   extension. No hardlinks: the manager copy and `~/Pictures/clipshot` are fully independent;
 3. downscale a WebP thumbnail;
 4. OCR for FTS only (`Item::display_text` renders image rows as `[image]`);
 5. insert the row (thumb, managed path, OCR text, source, hash);
@@ -200,9 +200,9 @@ duplicate copy bumps `ts`, `source_app` and repairs a missing/old `path` instead
 triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never deleted.
 
 Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
-used only for search; the manager never displays it. Full PNGs live under
-`$XDG_DATA_HOME/clipshot/images` (manager) and `~/Pictures/clipshot` (user-visible screenshot),
-never inside SQLite. Unpinned image history is capped at 500 rows / 2 GiB of managed files and
+used only for search; the manager never displays it. Full images live under
+`$XDG_DATA_HOME/clipshot/images` (manager, original format) and `~/Pictures/clipshot`
+(user-visible screenshots), never inside SQLite. Unpinned image history is capped at 500 rows / 2 GiB of managed files and
 pruned oldest-first; pinned rows are exempt. OCR actions create no image at all.
 
 ## Threading and lifecycle

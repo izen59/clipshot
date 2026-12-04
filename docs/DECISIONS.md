@@ -131,10 +131,11 @@ thumb, manager-owned full-resolution path and OCR text for search only; bytes ar
 SQLite. Text rows live forever. Unpinned image history is capped at 500 rows / 2 GiB and pruned
 oldest-first; pinned rows are exempt.
 
-**Consequences:** The manager owns a durable, self-contained image history. Screenshots are
-hardlinked from `~/Pictures/clipshot` when possible, so keeping both costs no extra bytes on one
-filesystem; deleting either path leaves the other. A generic copied image is written under
-`$XDG_DATA_HOME/clipshot/images`. The cap bounds growth without losing pinned items.
+**Consequences:** The manager owns a durable, self-contained image history: every copied image is
+written byte-for-byte under `$XDG_DATA_HOME/clipshot/images` in its original format. Screenshots
+are therefore stored twice, once in `~/Pictures/clipshot` and once in app data; this is
+intentional. Deleting or moving either copy leaves the other untouched. The cap bounds growth
+without losing pinned items.
 
 ## ADR-011 — Capture modes and coordinates
 
@@ -187,6 +188,6 @@ image.
 **Consequences:** The screenshot tool cannot create history if the manager is paused, if the
 clipboard copy fails, or if the extension is not loaded. The manager sees any application's
 copied image, not just clipshot's. Screenshot files remain user-visible in Pictures; the manager
-keeps a hardlinked/full-resolution copy so history survives moving or deleting them. The database
-never holds image bytes. Screenshots have two search indexes — FTS over hidden OCR text and an
+keeps an independent full-resolution copy so history survives moving or deleting them. The
+database never holds image bytes. Screenshots have two search indexes — FTS over hidden OCR text and an
 image vector — and `embed_image` falls back to the OCR-text vector if the projector is missing.

@@ -107,12 +107,12 @@ impl Infer {
 
     /// EmbeddingGemma-2 accepts image parts only when nested under `content`;
     /// putting the parts directly in `input` returns HTTP 400.
-    pub async fn embed_image(&self, png: &[u8]) -> Result<Vec<f32>> {
-        let encoded = base64(png);
+    pub async fn embed_image(&self, bytes: &[u8], mime: &str) -> Result<Vec<f32>> {
+        let encoded = base64(bytes);
         self.embed_input(serde_json::json!([{
             "content": [{
                 "type": "image_url",
-                "image_url": {"url": format!("data:image/png;base64,{encoded}")}
+                "image_url": {"url": format!("data:{mime};base64,{encoded}")}
             }]
         }]))
         .await
