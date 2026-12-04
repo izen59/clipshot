@@ -148,13 +148,14 @@ cargo build --release --features gui
 ./scripts/dev-nested.sh
 ```
 
-Expected: `PASS: nested capture/OCR harness`, two saved PNGs, clipboard image PASS, a screen
-screenshot row and a window screenshot row, `instr(text, "quick brown")` non-zero, and no CJK
-UI-noise characters in the ASCII fixture capture. The script prints its temp artifact directory.
+Expected: `PASS: nested screenshot/embedding harness`, two saved PNGs, clipboard image PASS,
+two screenshot rows with `text is null`, one image vector per screenshot, and
+`Search("port already in use")` returning the screenshot via its image embedding. The script
+prints its temp artifact directory.
 
-Full-screen/window OCR uses a larger detector input than a small region and filters
-low-confidence/single-glyph lines. If a UI label is noisy, raise `MIN_REC_CONFIDENCE` or
-`MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the harness.
+Screenshots are not OCR'd. OCR only runs for `OcrRegion`; its detector input adapts to the
+region size and filters low-confidence/single-glyph lines. If OCR text is noisy, raise
+`MIN_REC_CONFIDENCE` or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the probe.
 
 Real-session checks:
 
@@ -172,7 +173,7 @@ Capture checks:
    - the selection overlay appears;
    - the clipboard contains `image/png` (paste the image into a document);
    - a PNG appears in `~/Pictures/clipshot`;
-   - a new image item appears with a thumbnail, path and OCR text;
+   - a new image item appears with a thumbnail and path, and **no OCR text**;
    - the thumbnail is visible in the list and clicking it opens a preview;
    - focus returns to the app you were in.
 2. OCR region: `Super+Shift+O`, drag around a paragraph.
@@ -226,8 +227,9 @@ waits for vectors, then calls `Search("port already in use")` and requires `EADD
 result. A passing run means embeddings, server supervision and RRF are working end to end.
 
 Screenshot rows embed the image through the pinned mmproj revision. Expect no
-`image embedding unavailable` line; the semantic query above should be able to retrieve a
-screenshot from visual content. If the projector is missing, the OCR-text fallback is expected.
+`image embedding unavailable` line; the semantic query above should retrieve a screenshot from
+visual content alone. If the projector is missing, screenshots have no vector and cannot be
+found by semantic search (they are not OCR'd).
 
 Kill the child (`pkill -f llama-server`) and search again:
 

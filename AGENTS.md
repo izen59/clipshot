@@ -21,9 +21,10 @@ Operational contract for anyone (human or agent) changing clipshot.
   the clipboard from Rust while another app is focused.
 - **No polling for clipboard changes.** Use `Meta.Selection` `owner-changed`.
 - **Screenshot vs OCR are separate.** Screenshot actions save a PNG to
-  `$XDG_PICTURES_DIR/clipshot`, copy the image to the clipboard and store an image row with
-  thumbnail, path and OCR text. OCR actions never save or store an image; they store text only.
-  The database never holds the full original, only the local path and thumb.
+  `$XDG_PICTURES_DIR/clipshot`, copy the image to the clipboard and store an image row with a
+  thumbnail and path. Screenshots are embedded with EmbeddingGemma but **never OCR'd**. OCR
+  actions never save or store an image; they store text only. The database never holds the
+  full original, only the local path and thumb.
 - **Never log clipboard or OCR contents.** Log IDs, counts, paths, reasons, timings only.
 - **Do not add dependencies without asking.** Current approved additions: `regex`.
   `relm4` was intentionally removed in favour of plain `gtk4-rs`.
@@ -169,7 +170,8 @@ Never move large images through JSON; D-Bus `ay` is fine.
   Q8. The current official `ggml-org/embeddinggemma-2-GGUF` `main` projector is a mis-uploaded
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official
   revision `bfcd298762` also works, but do not switch to the official `main`. If the projector
-  is missing, `embed_image` falls back to OCR text.
+  is missing, screenshots simply get no vector (they are not OCR'd, so there is no text
+  fallback).
 - OCR rec width matters: keep the aspect-preserving width clamp at [320, 3200] (see
   `src/ocr.rs`). At 960 px a 1000 px-wide 13 px line is compressed 3-4x and drops whole
   characters; 3200 px is PP-OCRv6's deployment maximum and restores small UI text.

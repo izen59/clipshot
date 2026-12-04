@@ -71,7 +71,7 @@ impl AppHandle {
     }
 
     /// A screenshot: save the PNG locally, copy the image to the clipboard,
-    /// OCR it for history text, and add an image row.
+    /// and add an image row with a thumbnail and path. Never OCR'd.
     pub fn screenshot(&self, mode: CaptureMode) {
         eprintln!("clipshot: screenshot requested ({})", mode.as_str());
         self.send(UiCommand::Capture(mode));
@@ -181,48 +181,25 @@ impl AppHandle {
             .await
             .map_err(|error| anyhow::anyhow!("thumbnail task failed: {error}"))??;
 
-        let paths = self.paths.clone();
-        let ocr_bytes = bytes.clone();
-        let ocr_started = Instant::now();
-        let ocr_result =
-            tokio::task::spawn_blocking(move || crate::ocr::recognize(&paths, &ocr_bytes))
-                .await
-                .map_err(|error| anyhow::anyhow!("OCR task failed: {error}"))?;
-        let ocr_ms = ocr_started.elapsed().as_millis();
-
-        let text = match ocr_result {
-            Ok(text) if !text.trim().is_empty() => Some(text),
-            Ok(_) => None,
-            Err(error) => {
-                eprintln!("clipshot: OCR unavailable: {error}");
-                None
-            }
-        };
-
         let path_text = saved_path
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned());
-        let (id, is_new) = self.db.insert_image(
-            &sha256,
-            Some(&thumbnail),
-            text.as_deref(),
-            None,
-            path_text.as_deref(),
-        )?;
+        let (id, is_new) =
+            self.db
+                .insert_image(&sha256, Some(&thumbnail), None, None, path_text.as_deref())?;
 
         if let Err(error) = self.set_clipboard_image(&bytes).await {
             eprintln!("clipshot: setting screenshot on clipboard failed: {error}");
         }
 
         eprintln!(
-            "clipshot: stored screenshot {id} (new={is_new}, mode={}, size={width}x{height}, bytes={}, ocr={}, ocr_ms={ocr_ms})",
+            "clipshot: stored screenshot {id} (new={is_new}, mode={}, size={width}x{height}, bytes={})",
             mode.as_str(),
-            bytes.len(),
-            text.is_some()
+            bytes.len()
         );
 
         if is_new || !self.db.has_vector(id)? {
-            self.embed_image_item(id, bytes, text);
+            self.embed_image_item(id, bytes);
         }
 
         self.send(UiCommand::Refresh);
@@ -257,7 +234,7 @@ impl AppHandle {
         Ok(())
     }
 
-    fn embed_image_item(&self, id: i64, png: Vec<u8>, text: Option<String>) {
+    fn embed_image_item(&self, id: i64, png: Vec<u8>) {
         let db = self.db.clone();
         let infer = self.infer.clone();
         self.runtime.spawn(async move {
@@ -268,21 +245,8 @@ impl AppHandle {
                     }
                 }
                 Err(error) => {
-                    eprintln!("clipshot: image embedding unavailable ({error}); using OCR text");
-                    if let Some(text) = text {
-                        match infer.embed_document(&text).await {
-                            Ok(vector) => {
-                                if let Err(error) = db.set_vector(id, &vector) {
-                                    eprintln!(
-                                        "clipshot: storing OCR fallback vector failed: {error}"
-                                    );
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("clipshot: text embedding failed: {error}");
-                            }
-                        }
-                    }
+                    // Screenshots are not OCR'd, so there is no text to fall back to.
+                    eprintln!("clipshot: image embedding unavailable for item {id}: {error}");
                 }
             }
         });

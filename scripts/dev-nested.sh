@@ -2,8 +2,8 @@
 # Headless nested GNOME Shell harness.
 #
 # Runs the current extension and the release binary on a private D-Bus session
-# and a private Wayland display, exercises screen/window capture + OCR, and
-# prints PASS/FAIL. Nothing about the real session is restarted.
+# and a private Wayland display, exercises screen/window capture and image
+# embedding, and prints PASS/FAIL. Nothing about the real session is restarted.
 #
 # Ubuntu 26.04 does not package /usr/libexec/mutter-devkit, so `gnome-shell
 # --devkit` cannot open a visible nested window here. The headless shell still
@@ -31,6 +31,8 @@ EDITOR_PID=""
 
 cleanup() {
     [ -n "$EDITOR_PID" ] && kill "$EDITOR_PID" 2>/dev/null || true
+    # SIGTERM does not run Rust destructors, so reap the embedding child first.
+    [ -n "$APP_PID" ] && pkill -P "$APP_PID" 2>/dev/null || true
     [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
     [ -n "$SHELL_PID" ] && kill "$SHELL_PID" 2>/dev/null || true
     wait 2>/dev/null || true
@@ -129,18 +131,34 @@ gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell
     && echo "clipboard image: PASS" || echo "clipboard image: not present"
 
 echo "--- wait for embeddings"
-for _ in $(seq 1 60); do
+for _ in $(seq 1 90); do
+    images="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image";' 2>/dev/null || echo 0)"
     vectors="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from vectors;' 2>/dev/null || echo 0)"
-    [ "$vectors" -ge 1 ] && break
+    [ "$images" -ge 1 ] && [ "$vectors" -ge "$images" ] && break
     sleep 0.5
 done
+images="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image";')"
+vectors="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from vectors;')"
+echo "image rows=$images vectors=$vectors"
+[ "$images" -ge 2 ] || fail "expected two screenshot rows"
+[ "$vectors" -ge "$images" ] || fail "screenshots were not embedded"
+
+echo "--- screenshots must not be OCR'd"
+ocr_rows="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image" and text is not null;')"
+[ "$ocr_rows" = "0" ] || fail "screenshot rows contain OCR text"
 
 echo "--- semantic search"
 SEARCH="$(busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su 'port already in use' 10)"
-if echo "$SEARCH" | grep -q EADDRINUSE; then
-    echo "semantic search: PASS (EADDRINUSE found)"
+found=0
+for id in $(sqlite3 "$DATA/clipshot/clip.db" 'select id from items where kind="image";'); do
+    if echo "$SEARCH" | grep -q "\"$id\""; then
+        found=1
+    fi
+done
+if [ "$found" = 1 ]; then
+    echo "semantic search: PASS (screenshot row retrieved by image vector)"
 else
-    fail "semantic search did not return EADDRINUSE"
+    fail "semantic search did not return a screenshot row"
 fi
 
 echo "--- pause/pin/forget"
@@ -172,7 +190,7 @@ grep -i 'clipshot: capture' "$TMP/shell.log" | tail -10 || true
 
 echo "--- stored rows (lengths only)"
 sqlite3 "$DATA/clipshot/clip.db" \
-    'select id, kind, length(thumb), length(text), instr(coalesce(text,""), "quick brown") from items order by ts asc;'
+    'select id, kind, length(thumb), text is null from items order by ts asc;'
 
 if ! grep -q 'stored screenshot' "$TMP/app.log"; then
     fail "no capture was stored; see $TMP/app.log and $TMP/shell.log"
@@ -184,5 +202,5 @@ if [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind=
     fail "no image row stored"
 fi
 
-echo "PASS: nested capture/OCR harness"
+echo "PASS: nested screenshot/embedding harness"
 echo "artifacts: $TMP"

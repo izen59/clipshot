@@ -178,8 +178,7 @@ test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses k
 - b12994 prebuilt runs on this machine and contains `gemma-embedding2`, `qwen35`, `qwen3vl`.
 - The tarball is fetched to `~/.local/share/clipshot/llama/b12994`; a wrapper in
   `~/.local/share/clipshot/bin/llama-server` sets `LD_LIBRARY_PATH`.
-- `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
-  (OCR text is embedded, mmproj skipped).
+- `/v1/embeddings` handles both text and images; screenshots use the mmproj path below.
 
 ## Image embeddings
 
@@ -201,13 +200,13 @@ Verified with the Unsloth pair on llama.cpp b12994, solid red/blue 64×64 PNGs:
   sub-second.
 
 The llama-server command uses `--mmproj` with `--ctx-size/--batch-size/--ubatch-size 4096`.
-Without the projector, image input returns `500 image input is not supported` and screenshot
-rows fall back to OCR-text vectors.
+Without the projector, image input returns `500 image input is not supported`; screenshots then
+have no vector, since they are not OCR'd.
 
 ## Screenshot vs OCR
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`), copy
-  `image/png` through `St.Clipboard.set_content`, store a thumbnail + path + OCR text.
+  `image/png` through `St.Clipboard.set_content`, store a thumbnail + path. No OCR.
 - OCR region: selection → text only → clipboard text + text history row; no image file.
 - The history window shows stored thumbnails and opens a full-image preview from the saved path.
 
