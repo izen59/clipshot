@@ -153,10 +153,15 @@ pub fn build(
         let items = items.clone();
         let window = window.clone();
         let handle = handle.clone();
+        let preview = preview.clone();
         search.connect_activate(move |_| {
             let item = items.borrow().first().cloned();
             if let Some(item) = item {
-                copy_item(&item, &window, &handle);
+                if item.kind == "image" {
+                    show_preview(&item, &window, &preview);
+                } else {
+                    copy_item(&item, &window, &handle);
+                }
             }
         });
     }
@@ -375,13 +380,7 @@ fn row_for(item: &Item) -> gtk::ListBoxRow {
     body.set_margin_start(10);
     body.set_margin_end(10);
 
-    let mut text = item.text.clone().unwrap_or_else(|| {
-        if item.kind == "image" {
-            "[image]".to_owned()
-        } else {
-            "[empty]".to_owned()
-        }
-    });
+    let mut text = item.display_text();
     if item.pinned {
         text.insert_str(0, "📌 ");
     }
@@ -455,6 +454,10 @@ fn show_preview(
 }
 
 fn copy_item(item: &Item, window: &adw::ApplicationWindow, handle: &AppHandle) {
+    // Never paste screenshot OCR text; image rows open a preview instead.
+    if item.kind == "image" {
+        return;
+    }
     let Some(text) = item.text.as_deref() else {
         return;
     };

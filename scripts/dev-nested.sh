@@ -143,9 +143,10 @@ echo "image rows=$images vectors=$vectors"
 [ "$images" -ge 2 ] || fail "expected two screenshot rows"
 [ "$vectors" -ge "$images" ] || fail "screenshots were not embedded"
 
-echo "--- screenshots must not be OCR'd"
+echo "--- screenshots are OCR'd for search only"
 ocr_rows="$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image" and text is not null;')"
-[ "$ocr_rows" = "0" ] || fail "screenshot rows contain OCR text"
+echo "image rows with OCR text=$ocr_rows"
+[ "$ocr_rows" -ge 1 ] || fail "screenshots were not OCR'd for search"
 
 echo "--- semantic search"
 SEARCH="$(busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su 'port already in use' 10)"
@@ -155,10 +156,10 @@ for id in $(sqlite3 "$DATA/clipshot/clip.db" 'select id from items where kind="i
         found=1
     fi
 done
-if [ "$found" = 1 ]; then
-    echo "semantic search: PASS (screenshot row retrieved by image vector)"
+if [ "$found" = 1 ] && echo "$SEARCH" | grep -q EADDRINUSE; then
+    echo "semantic search: PASS (screenshot row found via its indexed OCR text)"
 else
-    fail "semantic search did not return a screenshot row"
+    fail "semantic search did not return a screenshot row with its OCR text"
 fi
 
 echo "--- pause/pin/forget"
@@ -190,7 +191,7 @@ grep -i 'clipshot: capture' "$TMP/shell.log" | tail -10 || true
 
 echo "--- stored rows (lengths only)"
 sqlite3 "$DATA/clipshot/clip.db" \
-    'select id, kind, length(thumb), text is null from items order by ts asc;'
+    'select id, kind, length(thumb), length(text) from items order by ts asc;'
 
 if ! grep -q 'stored screenshot' "$TMP/app.log"; then
     fail "no capture was stored; see $TMP/app.log and $TMP/shell.log"

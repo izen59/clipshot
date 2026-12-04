@@ -200,13 +200,14 @@ Verified with the Unsloth pair on llama.cpp b12994, solid red/blue 64×64 PNGs:
   sub-second.
 
 The llama-server command uses `--mmproj` with `--ctx-size/--batch-size/--ubatch-size 4096`.
-Without the projector, image input returns `500 image input is not supported`; screenshots then
-have no vector, since they are not OCR'd.
+Without the projector, image input returns `500 image input is not supported`; screenshot rows
+then fall back to OCR-text vectors.
 
 ## Screenshot vs OCR
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`), copy
-  `image/png` through `St.Clipboard.set_content`, store a thumbnail + path. No OCR.
+  `image/png` through `St.Clipboard.set_content`, store a thumbnail + path + OCR text. The OCR
+  text is search-only; the history window always shows `[image]` for image rows.
 - OCR region: selection → text only → clipboard text + text history row; no image file.
 - The history window shows stored thumbnails and opens a full-image preview from the saved path.
 

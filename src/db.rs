@@ -65,6 +65,17 @@ pub struct Item {
     pub pinned: bool,
 }
 
+impl Item {
+    /// Text shown in the history window. Image rows keep OCR text for FTS and
+    /// semantic search, but the manager must never display it.
+    pub fn display_text(&self) -> String {
+        if self.kind == "image" {
+            return "[image]".to_owned();
+        }
+        self.text.clone().unwrap_or_else(|| "[empty]".to_owned())
+    }
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -516,5 +527,26 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn image_rows_hide_ocr_text() {
+        let mut item = Item {
+            id: 1,
+            ts: 0,
+            source_app: None,
+            kind: "image".into(),
+            text: Some("visible words".into()),
+            thumb: None,
+            path: None,
+            pinned: false,
+        };
+        assert_eq!(item.display_text(), "[image]");
+
+        item.kind = "text".into();
+        assert_eq!(item.display_text(), "visible words");
+
+        item.text = None;
+        assert_eq!(item.display_text(), "[empty]");
     }
 }

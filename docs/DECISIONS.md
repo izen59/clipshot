@@ -80,8 +80,8 @@ q5_k_m-imat + mmproj (692 MB) and the table action to S5.
 **Image vectors:** use Unsloth's projector (`gemma4v`, projection_dim 512, SHA `90e7b0…`) with
 the Unsloth text Q8. The current official `ggml-org` `main` projector is a mis-uploaded
 `qwen3vl_merger` (1024, no audio) and is rejected. Verified red/blue image cosine 0.891,
-cross-modal 0.605. If the projector is absent, screenshots get no vector; they are not OCR'd,
-so there is no text fallback.
+cross-modal 0.605. If the projector is absent, `embed_image` falls back to the screenshot's
+OCR text.
 
 **Consequences:** v1 is complete for the brief's semantic search. The model footprint is
 341 MB, not 1 GB. The VLM never touches the OCR path.
@@ -126,8 +126,9 @@ desktop activation is not used.
 
 **Decision:** SHA-256 unique; duplicate copies bump `ts`/`source_app`. FTS5 external content
 with explicit triggers. `Forget` deletes one `items` row; FTS trigger and FK cascade remove the
-index/vector. Image rows keep the thumb and local screenshot path; the full file lives in
-`~/Pictures/clipshot`, not SQLite. OCR actions are text-only. Text rows live forever.
+index/vector. Image rows keep the thumb, local screenshot path and OCR text for search only;
+the full file lives in `~/Pictures/clipshot`, not SQLite. OCR actions are text-only. Text rows
+live forever.
 
 **Consequences:** The "delete originals after 30 days" line in the brief is a no-op because no
 originals are retained. A future retention job only needs to consider unpinned rows if the
@@ -175,11 +176,13 @@ still possible, so the product must never log contents. See `docs/SECURITY.md`.
 
 **Decision:** Screenshot actions (`Super+Shift+S/W/F/M`) save a PNG to
 `$XDG_PICTURES_DIR/clipshot`, copy image/png to the clipboard, and create an image item with a
-thumbnail and local path. Screenshots are embedded for visual search but are **not OCR'd**.
-OCR is a single region action (`Super+Shift+O`) that copies the extracted text and creates a
-text-only item without saving an image.
+thumbnail and local path. Screenshots are OCR'd to index their visible text for search, but the
+history window never displays that text (`[image]` only); they are also embedded for visual
+search. OCR is a single region action (`Super+Shift+O`) that copies the extracted text and
+creates a text-only item without saving an image.
 
 **Consequences:** The original screenshot lives on disk (0600) and its path in SQLite; the
 database never holds the full image. The history window renders thumbnails and opens a
-full-image preview from the saved path. Image embedding is the only index for screenshots; if
-the projector is unavailable they have no vector, because no OCR text exists to fall back to.
+full-image preview from the saved path. Screenshots have two indexes — FTS over the hidden OCR
+text and an image vector — and `embed_image` falls back to the OCR-text vector if the projector
+is unavailable.

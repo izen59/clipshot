@@ -41,15 +41,15 @@ secrets.
 ## What is stored
 
 - Text entries: the text, source app, timestamp, SHA-256.
-- Image entries: a downscaled thumbnail (WebP), local file path, source app, timestamp,
-  SHA-256. Screenshots are not OCR'd, so there is no extracted text. The full original is
-  **not** stored in SQLite.
+- Image entries: a downscaled thumbnail (WebP), local file path, screenshot OCR text, source
+  app, timestamp, SHA-256. The OCR text exists for search only and is never displayed by the
+  manager. The full original is **not** stored in SQLite.
 - Screenshot actions save the full PNG to `$XDG_PICTURES_DIR/clipshot` (file `0600`), because
   the owner explicitly asked for local screenshots. OCR-only actions never save an image.
 - The portal fallback's temporary file is deleted after reading.
 - Vectors: 256 little-endian f32 values per item (S4). Screenshot vectors are image embeddings
-  from the pinned EmbeddingGemma-2 projector and are the only index for screenshots. If the
-  projector is absent, screenshots get no vector.
+  from the pinned EmbeddingGemma-2 projector; if it is absent, the hidden OCR text is embedded
+  instead. The OCR text is never logged or shown in the UI.
 
 ## At rest
 

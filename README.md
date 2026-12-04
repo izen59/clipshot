@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** Clipboard text history, screenshot and OCR capture as separate actions, a one-window searchable UI with thumbnails/preview, PP-OCRv6, EmbeddingGemma-2 text vectors, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. Screenshots save to `~/Pictures/clipshot`, copy the image to the clipboard, and get an image history row with a thumbnail and local path; screenshots are embedded for visual search but are not OCR'd. Their image vectors come from EmbeddingGemma-2 via a pinned projector revision. The nested harness verifies all of this. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
+> **Status: v1 feature-complete.** Clipboard text history, screenshot and OCR capture as separate actions, a one-window searchable UI with thumbnails/preview, PP-OCRv6, EmbeddingGemma-2 text vectors, hybrid FTS/vector search, pin/forget/pause, backfill and paste injection are in place. Screenshots save to `~/Pictures/clipshot`, copy the image to the clipboard, and get an image history row with a thumbnail and local path. Screenshot OCR text is kept only to index it for search; the history window never displays it. Their image vectors come from EmbeddingGemma-2 via a pinned projector revision. The nested harness verifies all of this. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -61,8 +61,8 @@ Ubuntu 26.04 does not ship `/usr/libexec/mutter-devkit`, so the gjs.guide
 It starts a private D-Bus session and a headless GNOME Shell on a virtual monitor, installs
 the current extension into your normal extension directory, starts `clipshot` with temporary
 data/config/pictures (real models), runs screenshot capture, image embedding and semantic search,
-and prints PASS/FAIL with artifacts. It verifies saved PNGs, image clipboard, image vectors, that
-screenshots carry no OCR text, pin/forget/pause and vector search. The outer session is untouched.
+and prints PASS/FAIL with artifacts. It verifies saved PNGs, image clipboard, image vectors,
+screenshot OCR searchability, pin/forget/pause and vector search. The outer session is untouched.
 
 Extension modules are still cached per shell process, so one logout/login is needed when you
 want the **real** session to load updated extension code. Use the nested harness for iteration;
@@ -131,9 +131,10 @@ clipshot --doctor
 
 The panel icon exposes the same actions. Screenshots save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`), put the image on the clipboard,
-and create an image history entry with a thumbnail and local path. Screenshots are embedded for
-visual search but are not OCR'd. OCR region copies the extracted text and creates a text-only
-entry; it never saves the image. Shortcuts are in
+and create an image history entry with a thumbnail and local path. Screenshots are OCR'd for
+search indexing only — the history window shows `[image]`, never the OCR text — and are embedded
+for visual search. OCR region copies the extracted text and creates a text-only entry; it never
+saves the image. Shortcuts are in
 `org.clipshot.extensions.clipshot`.
 
 ## Docs
@@ -150,7 +151,8 @@ entry; it never saves the image. Shortcuts are in
 GNOME Wayland only. No X11/XWayland workarounds, no tray/StatusNotifierItem, no network
 beyond `127.0.0.1`, no annotation/upload features, no Flatpak. Originals of screenshots are
 stored in SQLite; screenshot files are saved to `~/Pictures/clipshot`, while the database
-keeps only the thumbnail and path. OCR text exists only for clipboard text and OCR actions.
+keeps the thumbnail and path, plus screenshot OCR text used only for search. The manager never
+displays that text.
 
 ## License
 

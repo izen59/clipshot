@@ -120,10 +120,11 @@ subscribe to `org.freedesktop.portal.Request.Response` before calling, use a uni
 `handle_token`, time out after 15 s, load the returned URI, then delete the portal file.
 
 Screenshot actions (region/window/screen/monitor):
-hash → save full PNG to `$XDG_PICTURES_DIR/clipshot` → downscaled thumb → insert image item
-with `thumb` and local `path` → copy the image to the clipboard via `SetClipboardImage` →
-embed the image through the pinned projector → refresh the window. Screenshots are deliberately
-not OCR'd, so they are searchable only by their image vector, not full-text/FTS.
+hash → save full PNG to `$XDG_PICTURES_DIR/clipshot` → downscaled thumb → OCR text (index only)
+→ insert image item with `thumb`, local `path` and text → FTS → copy the image to the clipboard
+via `SetClipboardImage` → embed the image through the pinned projector (OCR text is the
+fail-soft vector fallback) → refresh the window. `Item::display_text` renders image rows as
+`[image]`, so the history window never shows the OCR text.
 
 OCR actions use the same region overlay but stop at text: OCR → insert a text-only item →
 `SetClipboardText`. No image or thumbnail is saved/stored. Screenshots and OCR are deliberately
@@ -186,9 +187,10 @@ Triggers keep `items_fts` in sync on insert/delete/text update. Dedupe is by SHA
 duplicate copy bumps `ts` and `source_app` instead of inserting. `Forget` deletes one row;
 the FTS trigger and `ON DELETE CASCADE` remove the index and vector.
 
-Text rows live forever. Image rows keep the thumb and the local screenshot path, with no OCR
-text; full PNGs live in `~/Pictures/clipshot`, never inside SQLite. OCR actions create no image
-at all. Pinned rows are exempt from any future retention job.
+Text rows live forever. Image rows keep the thumb, the local screenshot path and OCR text that
+is used only for search; the manager never displays it. Full PNGs live in
+`~/Pictures/clipshot`, never inside SQLite. OCR actions create no image at all. Pinned rows are
+exempt from any future retention job.
 
 ## Threading and lifecycle
 
@@ -205,7 +207,7 @@ at all. Pinned rows are exempt from any future retention job.
 | Missing | Behaviour |
 |---|---|
 | extension | app runs; history window works; capture via portal where possible; no clipboard/hotkeys |
-| OCR models | text clipboard/history/search still work; OCR action is unavailable; screenshots do not need OCR |
+| OCR models | text clipboard/history/search still work; OCR action is unavailable; screenshots still save/copy/embed but lose keyword text |
 | embedder/llama.cpp | FTS-only search; no semantic ranking |
 | VLM | table action absent; everything else works |
 | DB write error | log ID/error; never crash the UI |

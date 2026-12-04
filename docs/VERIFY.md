@@ -149,13 +149,15 @@ cargo build --release --features gui
 ```
 
 Expected: `PASS: nested screenshot/embedding harness`, two saved PNGs, clipboard image PASS,
-two screenshot rows with `text is null`, one image vector per screenshot, and
-`Search("port already in use")` returning the screenshot via its image embedding. The script
-prints its temp artifact directory.
+two screenshot rows with OCR text, one image vector per screenshot, and
+`Search("port already in use")` returning a screenshot row. The script prints its temp artifact
+directory. `Item::display_text` is unit-tested to render image rows as `[image]` even when OCR
+text is present, so the manager never displays it.
 
-Screenshots are not OCR'd. OCR only runs for `OcrRegion`; its detector input adapts to the
-region size and filters low-confidence/single-glyph lines. If OCR text is noisy, raise
-`MIN_REC_CONFIDENCE` or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the probe.
+Screenshots OCR their content for indexing, but the history window only shows `[image]`.
+`OcrRegion` shares the detector/recognizer and filters low-confidence/single-glyph lines. If
+OCR text is noisy, raise `MIN_REC_CONFIDENCE` or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the
+probe.
 
 Real-session checks:
 
@@ -173,7 +175,8 @@ Capture checks:
    - the selection overlay appears;
    - the clipboard contains `image/png` (paste the image into a document);
    - a PNG appears in `~/Pictures/clipshot`;
-   - a new image item appears with a thumbnail and path, and **no OCR text**;
+   - a new image item appears with a thumbnail and path, showing `[image]` — the OCR text is
+     stored for search but must not be visible;
    - the thumbnail is visible in the list and clicking it opens a preview;
    - focus returns to the app you were in.
 2. OCR region: `Super+Shift+O`, drag around a paragraph.
@@ -227,9 +230,9 @@ waits for vectors, then calls `Search("port already in use")` and requires `EADD
 result. A passing run means embeddings, server supervision and RRF are working end to end.
 
 Screenshot rows embed the image through the pinned mmproj revision. Expect no
-`image embedding unavailable` line; the semantic query above should retrieve a screenshot from
-visual content alone. If the projector is missing, screenshots have no vector and cannot be
-found by semantic search (they are not OCR'd).
+`image embedding unavailable` line; the semantic query above should retrieve a screenshot either
+from its hidden OCR text (FTS) or its image vector. If the projector is missing, the hidden OCR
+text is embedded instead.
 
 Kill the child (`pkill -f llama-server`) and search again:
 
