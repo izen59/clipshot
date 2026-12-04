@@ -7,7 +7,7 @@ Not committed. Fetch them with `scripts/fetch-models.sh` (default: OCR + embedde
 | OCR detection | `ocr/det.onnx` | 9,880,512 | `d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e` |
 | OCR recognition | `ocr/rec.onnx` | 21,159,378 | `5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634` |
 | OCR dictionary | `ocr/ppocrv6_dict.txt` | 74,947 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
-| Embedder | `embed/embeddinggemma-2-Q8_0.gguf` | 309,855,456 | `0ac803e56aa216306210fbb7fe88c19adf40ccd4ebd5ffdcb63be9526501abef` |
+| Embedder (Unsloth) | `embed/embeddinggemma-2-Q8_0.gguf` | 309,855,520 | `6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc` |
 
 Deferred VLM (`--vlm`, not part of v1):
 
