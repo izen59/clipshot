@@ -11,6 +11,12 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+// The Shell screenshot GObject uses GIO async methods; promisify them so the
+// capture code can await directly, exactly like the shell's own screenshot.js.
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_area');
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_window');
+
 const APP_BUS = 'org.clipshot.App';
 const APP_PATH = '/org/clipshot/App';
 const APP_IFACE = 'org.clipshot.App';
@@ -42,9 +48,148 @@ const INTERFACE_XML = `<node>
     <method name="Paste">
       <arg type="s" direction="in" name="text"/>
     </method>
+    <method name="CaptureRegion">
+      <arg type="ay" direction="out" name="data"/>
+    </method>
+    <method name="CaptureWindow">
+      <arg type="ay" direction="out" name="data"/>
+    </method>
+    <method name="CaptureScreen">
+      <arg type="ay" direction="out" name="data"/>
+    </method>
+    <method name="CaptureMonitor">
+      <arg type="ay" direction="out" name="data"/>
+    </method>
     <method name="Ping"/>
   </interface>
 </node>`;
+
+/**
+ * Full-stage rubber-band selector. Runs inside the shell, so it covers every
+ * monitor and the panel without a client-side window. Returns physical stage
+ * coordinates, which is exactly what Shell.Screenshot.screenshot_area expects.
+ */
+const AreaSelector = GObject.registerClass(
+class AreaSelector extends St.Widget {
+  _init(resolve) {
+    super._init({reactive: true, can_focus: true, visible: true});
+
+    this._resolve = resolve;
+    this._grab = null;
+    this._start = null;
+    this._last = null;
+    this._done = false;
+
+    this.add_constraint(
+      new Clutter.BindConstraint({
+        source: global.stage,
+        coordinate: Clutter.BindCoordinate.ALL,
+      })
+    );
+
+    const dim = new St.Widget({style_class: 'clipshot-dim'});
+    dim.add_constraint(
+      new Clutter.BindConstraint({
+        source: this,
+        coordinate: Clutter.BindCoordinate.ALL,
+      })
+    );
+    this.add_child(dim);
+
+    this._selection = new St.Widget({
+      style_class: 'clipshot-selection',
+      visible: false,
+    });
+    this.add_child(this._selection);
+
+    this.connect('button-press-event', this._onPress.bind(this));
+    this.connect('motion-event', this._onMotion.bind(this));
+    this.connect('button-release-event', this._onRelease.bind(this));
+    this.connect('key-press-event', this._onKey.bind(this));
+    this.set_cursor_type(Clutter.CursorType.CROSSHAIR);
+  }
+
+  start() {
+    Main.uiGroup.add_child(this);
+    this._grab = Main.pushModal(this);
+    this.grab_key_focus();
+  }
+
+  _coords(event) {
+    const [x, y] = event.get_coords();
+    return [x, y];
+  }
+
+  _onPress(_actor, event) {
+    if (event.get_button() !== 1)
+      return Clutter.EVENT_STOP;
+
+    const [x, y] = this._coords(event);
+    this._start = [x, y];
+    this._last = [x, y];
+    this._update();
+    return Clutter.EVENT_STOP;
+  }
+
+  _onMotion(_actor, event) {
+    if (!this._start)
+      return Clutter.EVENT_STOP;
+
+    this._last = this._coords(event);
+    this._update();
+    return Clutter.EVENT_STOP;
+  }
+
+  _onRelease() {
+    if (!this._start)
+      return Clutter.EVENT_STOP;
+
+    const rect = this._rect();
+    this._finish(rect.width >= 4 && rect.height >= 4 ? rect : null);
+    return Clutter.EVENT_STOP;
+  }
+
+  _onKey(_actor, event) {
+    if (event.get_key_symbol() === Clutter.KEY_Escape) {
+      this._finish(null);
+      return Clutter.EVENT_STOP;
+    }
+    return Clutter.EVENT_PROPAGATE;
+  }
+
+  _rect() {
+    const [x1, y1] = this._start;
+    const [x2, y2] = this._last;
+    const x = Math.min(x1, x2);
+    const y = Math.min(y1, y2);
+    return {
+      x,
+      y,
+      width: Math.abs(x2 - x1) + 1,
+      height: Math.abs(y2 - y1) + 1,
+    };
+  }
+
+  _update() {
+    const rect = this._rect();
+    this._selection.set_position(rect.x, rect.y);
+    this._selection.set_size(rect.width, rect.height);
+    this._selection.show();
+  }
+
+  _finish(rect) {
+    if (this._done)
+      return;
+    this._done = true;
+
+    if (this._grab)
+      Main.popModal(this._grab);
+    this._grab = null;
+
+    this.destroy();
+    this._resolve(rect);
+  }
+});
 
 /**
  * Owns org.clipshot.Shell: tells the app when the clipboard owner changes and
@@ -213,6 +358,26 @@ class ClipboardService {
       return;
     }
 
+    if (methodName === 'CaptureRegion') {
+      this._captureAndReply('region', invocation);
+      return;
+    }
+
+    if (methodName === 'CaptureWindow') {
+      this._captureAndReply('window', invocation);
+      return;
+    }
+
+    if (methodName === 'CaptureScreen') {
+      this._captureAndReply('screen', invocation);
+      return;
+    }
+
+    if (methodName === 'CaptureMonitor') {
+      this._captureAndReply('monitor', invocation);
+      return;
+    }
+
     if (methodName === 'Ping') {
       invocation.return_value(null);
       return;
@@ -247,6 +412,75 @@ class ClipboardService {
         }
       }
     );
+  }
+
+  _captureAndReply(mode, invocation) {
+    this._captureBytes(mode)
+      .then(bytes => {
+        invocation.return_value(
+          new GLib.Variant('(ay)', [Uint8Array.from(bytes)])
+        );
+      })
+      .catch(error => {
+        console.error(`clipshot: capture (${mode}) failed: ${error}`);
+        invocation.return_value(new GLib.Variant('(ay)', [new Uint8Array()]));
+      });
+  }
+
+  _selectArea() {
+    return new Promise(resolve => {
+      const selector = new AreaSelector(resolve);
+      selector.start();
+    });
+  }
+
+  async _captureBytes(mode) {
+    if (mode !== 'region') {
+      // Let the panel menu close before capturing the desktop/window.
+      await new Promise(resolve => {
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+          resolve();
+          return GLib.SOURCE_REMOVE;
+        });
+      });
+    }
+
+    const shooter = new Shell.Screenshot();
+    const stream = Gio.MemoryOutputStream.new_resizable();
+    const includeCursor = this._settings.get_boolean('include-cursor');
+
+    if (mode === 'region') {
+      const rect = await this._selectArea();
+      if (!rect)
+        return new Uint8Array();
+      await shooter.screenshot_area(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        stream
+      );
+    } else if (mode === 'window') {
+      await shooter.screenshot_window(
+        this._settings.get_boolean('include-window-frame'),
+        includeCursor,
+        stream
+      );
+    } else if (mode === 'screen') {
+      await shooter.screenshot(includeCursor, stream);
+    } else if (mode === 'monitor') {
+      const index = global.display.get_current_monitor();
+      const geometry = global.display.get_monitor_geometry(index);
+      await shooter.screenshot_area(
+        geometry.x,
+        geometry.y,
+        geometry.width,
+        geometry.height,
+        stream
+      );
+    }
+
+    return stream.steal_as_bytes()?.toArray?.() ?? new Uint8Array();
   }
 
   _setClipboardText(text) {

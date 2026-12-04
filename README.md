@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: scaffold / stage S0.** The core library (storage, FTS, secrets, D-Bus) is present and testable. The GTK window and extension shell are scaffolded. Capture, OCR, embeddings and clipboard ingestion are staged; see `docs/VERIFY.md`.
+> **Status: S0–S3 implemented.** Clipboard text history, one-window searchable UI, region/window/screen/monitor capture, and PP-OCRv6 OCR are in place. Paste across the four-app M2 matrix and live capture/OCR still need verification; semantic search (S4) is next. See `docs/VERIFY.md`.
 
 ## Why both a Rust app and an extension?
 

@@ -52,7 +52,7 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
         .enable_all()
         .build()
         .context("creating tokio runtime")?;
-    let handle = AppHandle::new(tx, db, filter, runtime.handle().clone());
+    let handle = AppHandle::new(tx, db, Arc::new(paths), filter, runtime.handle().clone());
 
     let connection = runtime.block_on(dbus::serve(handle.clone()))?;
     runtime.spawn(async move {

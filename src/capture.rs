@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::bail;
 
 /// The four capture modes exposed by the extension and the app.
@@ -20,13 +22,37 @@ impl CaptureMode {
             Self::Monitor => "monitor",
         }
     }
+
+    fn d_bus_method(self) -> &'static str {
+        match self {
+            Self::Region => "CaptureRegion",
+            Self::Window => "CaptureWindow",
+            Self::Screen => "CaptureScreen",
+            Self::Monitor => "CaptureMonitor",
+        }
+    }
 }
 
-/// S3: ask the extension for raw PNG bytes, falling back to the interactive
-/// portal screenshot when the extension is unavailable.
+/// Ask the extension for raw PNG bytes. The 180 s timeout covers an unhurried
+/// interactive region selection; ordinary captures return in milliseconds.
 pub async fn capture(mode: CaptureMode) -> anyhow::Result<Vec<u8>> {
-    bail!(
-        "capture backend not implemented yet (mode: {})",
-        mode.as_str()
+    let connection = zbus::connection::Builder::session()?
+        .method_timeout(Duration::from_secs(180))
+        .build()
+        .await?;
+
+    let proxy = zbus::Proxy::new(
+        &connection,
+        crate::EXT_SERVICE,
+        crate::EXT_PATH,
+        crate::EXT_IFACE,
     )
+    .await?;
+
+    let bytes: Vec<u8> = proxy.call(mode.d_bus_method(), &()).await?;
+    if bytes.is_empty() {
+        bail!("capture cancelled or empty");
+    }
+
+    Ok(bytes)
 }

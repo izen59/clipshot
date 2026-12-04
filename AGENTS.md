@@ -50,9 +50,10 @@ src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
 src/search.rs     FTS query sanitising + reciprocal-rank fusion
 src/secrets.rs    exclusion list + regex/Luhn filters
 src/paths.rs      XDG/model/llama path resolution
-src/ocr.rs        OCR model paths and tuning constants (implementation in S3)
+src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode
 src/infer.rs      llama-server discovery/status (embeddings in S4)
-src/capture.rs    CaptureMode and capture backends (implementation in S3)
+src/capture.rs    CaptureMode and extension capture proxy
+examples/ocr_probe.rs  dev-only OCR timing/accuracy probe
 extension/        GJS shell extension, settings schema, stylesheet
 scripts/          fetch-models, fetch-llama, install
 packaging/        clipshot.service
@@ -84,10 +85,10 @@ Always run the core tests after changing `db.rs`, `search.rs`, `secrets.rs`, `pa
 
 | Stage | Scope | Status |
 |---|---|---|
-| S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | scaffolded |
-| S1 | text clipboard ingestion, dedupe, pause, secret tests | pending |
-| S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | partial |
-| S3 | capture modes + PP-OCRv6 + clipboard text | pending |
+| S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | complete |
+| S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
+| S2 | one-window UI, FTS search, paste, pin/forget, M2 gate | implemented; paste matrix pending |
+| S3 | capture modes + PP-OCRv6 + clipboard text | implemented; live verification pending |
 | S4 | EmbeddingGemma-2 + llama-server + RRF + backfill | pending |
 | S5 | deferred VLM/table action | out of v1 |
 

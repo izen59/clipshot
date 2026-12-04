@@ -153,6 +153,15 @@ GCH uses Shift+Insert keycodes (42/110); Pano uses Ctrl+V keyvals. Both must be 
 - `/v1/embeddings` is the text path. The brief's image-embedding facts are not used in v1
   (OCR text is embedded, mmproj skipped).
 
+## OCR measured on this machine
+
+PP-OCRv6 small det+rec, 4 ORT threads, release build, 800×600 16-line fixture:
+
+- first `ocr::recognize` (includes session/model load): **624 ms**
+- warm call: **491 ms**
+- det long side 800; rec width clamped to [320, 960].
+- `cargo run --release --no-default-features --example ocr_probe -- IMAGE` reproduces it.
+
 ## HiDPI and multi-monitor
 
 - `Meta.Display.get_current_monitor`, `get_monitor_geometry`, `get_monitor_index_for_rect`,

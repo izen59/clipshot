@@ -204,6 +204,15 @@ pub fn build(
                         &status_for_commands,
                     );
                 }
+                UiCommand::Refresh => {
+                    refresh(
+                        &db_for_commands,
+                        search_for_commands.text().as_str(),
+                        &list_for_commands,
+                        &items_for_commands,
+                        &status_for_commands,
+                    );
+                }
                 UiCommand::Quit => {
                     app.quit();
                     break;

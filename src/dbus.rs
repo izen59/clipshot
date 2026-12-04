@@ -6,6 +6,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::capture::CaptureMode;
 use crate::db::Db;
+use crate::paths::Paths;
 use crate::secrets::SecretFilter;
 
 #[derive(Debug, Clone)]
@@ -15,6 +16,7 @@ pub enum UiCommand {
     SetPaused(bool),
     SetPinned(String, bool),
     Forget(String),
+    Refresh,
     Quit,
 }
 
@@ -22,6 +24,7 @@ pub enum UiCommand {
 pub struct AppHandle {
     tx: UnboundedSender<UiCommand>,
     db: Arc<Db>,
+    paths: Arc<Paths>,
     filter: Arc<SecretFilter>,
     runtime: tokio::runtime::Handle,
     paused: Arc<AtomicBool>,
@@ -32,12 +35,14 @@ impl AppHandle {
     pub fn new(
         tx: UnboundedSender<UiCommand>,
         db: Arc<Db>,
+        paths: Arc<Paths>,
         filter: Arc<SecretFilter>,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
             tx,
             db,
+            paths,
             filter,
             runtime,
             paused: Arc::new(AtomicBool::new(false)),
@@ -62,6 +67,18 @@ impl AppHandle {
     pub fn capture(&self, mode: CaptureMode) {
         eprintln!("clipshot: capture requested ({})", mode.as_str());
         self.send(UiCommand::Capture(mode));
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            match crate::capture::capture(mode).await {
+                Ok(bytes) => {
+                    if let Err(error) = handle.ingest_capture(bytes).await {
+                        eprintln!("clipshot: capture ingest failed: {error}");
+                    }
+                }
+                Err(error) => eprintln!("clipshot: capture failed: {error}"),
+            }
+        });
     }
 
     pub fn quit(&self) {
@@ -115,6 +132,66 @@ impl AppHandle {
         matched
     }
 
+    async fn ingest_capture(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let thumb_bytes = bytes.clone();
+        let thumbnail = tokio::task::spawn_blocking(move || make_thumbnail(&thumb_bytes))
+            .await
+            .map_err(|error| anyhow::anyhow!("thumbnail task failed: {error}"))??;
+
+        let sha256 = crate::db::sha256_hex(&bytes);
+
+        let paths = self.paths.clone();
+        let ocr_bytes = bytes.clone();
+        let ocr_started = Instant::now();
+        let ocr_result =
+            tokio::task::spawn_blocking(move || crate::ocr::recognize(&paths, &ocr_bytes))
+                .await
+                .map_err(|error| anyhow::anyhow!("OCR task failed: {error}"))?;
+        let ocr_ms = ocr_started.elapsed().as_millis();
+
+        let text = match ocr_result {
+            Ok(text) if !text.trim().is_empty() => Some(text),
+            Ok(_) => None,
+            Err(error) => {
+                eprintln!("clipshot: OCR unavailable: {error}");
+                None
+            }
+        };
+
+        let source_app = None;
+        let (id, is_new) =
+            self.db
+                .insert_image(&sha256, Some(&thumbnail), text.as_deref(), source_app)?;
+
+        if let Some(text) = &text {
+            if let Err(error) = self.set_clipboard_text(text).await {
+                eprintln!("clipshot: setting capture text on clipboard failed: {error}");
+            }
+        }
+
+        eprintln!(
+            "clipshot: stored capture {id} (new={is_new}, bytes={}, ocr={}, ocr_ms={ocr_ms})",
+            bytes.len(),
+            text.is_some()
+        );
+
+        self.send(UiCommand::Refresh);
+        Ok(())
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> anyhow::Result<()> {
+        let connection = zbus::Connection::session().await?;
+        let proxy = zbus::Proxy::new(
+            &connection,
+            crate::EXT_SERVICE,
+            crate::EXT_PATH,
+            crate::EXT_IFACE,
+        )
+        .await?;
+        let _: () = proxy.call("SetClipboardText", &(text.to_owned(),)).await?;
+        Ok(())
+    }
+
     pub fn search(&self, query: &str, limit: u32) -> anyhow::Result<Vec<(String, String, f64)>> {
         let items = if query.trim().is_empty() {
             self.db.recent(limit)?
@@ -131,6 +208,17 @@ impl AppHandle {
     pub fn db(&self) -> &Arc<Db> {
         &self.db
     }
+}
+
+fn make_thumbnail(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let image = image::load_from_memory(bytes)?;
+    let thumbnail = image.thumbnail(320, 320);
+    let mut out = Vec::new();
+    thumbnail.write_to(
+        &mut std::io::Cursor::new(&mut out),
+        image::ImageFormat::WebP,
+    )?;
+    Ok(out)
 }
 
 async fn call_extension_paste(text: &str) -> anyhow::Result<()> {
@@ -201,6 +289,27 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         text.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnail_encodes_to_nonempty_webp() {
+        let image = image::RgbImage::from_fn(120, 60, |x, y| {
+            image::Rgb([(x % 255) as u8, (y % 255) as u8, 80])
+        });
+        let mut png = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+
+        let thumbnail = make_thumbnail(&png).unwrap();
+        assert!(!thumbnail.is_empty());
+        let decoded = image::load_from_memory(&thumbnail).unwrap();
+        assert!(decoded.width() <= 320 && decoded.height() <= 320);
+    }
 }
 
 #[derive(Clone)]
