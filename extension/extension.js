@@ -61,6 +61,9 @@ const INTERFACE_XML = `<node>
       <arg type="ay" direction="out" name="data"/>
     </method>
     <method name="Ping"/>
+    <method name="Debug">
+      <arg type="s" direction="out" name="info"/>
+    </method>
   </interface>
 </node>`;
 
@@ -383,6 +386,23 @@ class ClipboardService {
       return;
     }
 
+    if (methodName === 'Debug') {
+      const proto = Shell.Screenshot.prototype;
+      const info = {
+        runtimeDir: GLib.get_user_runtime_dir(),
+        focus: global.display.focus_window?.get_wm_class?.() ?? null,
+        screenshot: typeof proto.screenshot,
+        screenshotPromisified: proto._original_screenshot !== undefined,
+        areaPromisified: proto._original_screenshot_area !== undefined,
+        windowPromisified: proto._original_screenshot_window !== undefined,
+        formats: this._formats().length,
+      };
+      invocation.return_value(
+        new GLib.Variant('(s)', [JSON.stringify(info)])
+      );
+      return;
+    }
+
     invocation.return_value(null);
   }
 
@@ -445,42 +465,90 @@ class ClipboardService {
       });
     }
 
-    const shooter = new Shell.Screenshot();
-    const stream = Gio.MemoryOutputStream.new_resizable();
-    const includeCursor = this._settings.get_boolean('include-cursor');
-
+    let rect = null;
     if (mode === 'region') {
-      const rect = await this._selectArea();
+      rect = await this._selectArea();
       if (!rect)
         return new Uint8Array();
-      await shooter.screenshot_area(
-        rect.x,
-        rect.y,
-        rect.width,
-        rect.height,
-        stream
-      );
-    } else if (mode === 'window') {
-      await shooter.screenshot_window(
-        this._settings.get_boolean('include-window-frame'),
-        includeCursor,
-        stream
-      );
-    } else if (mode === 'screen') {
-      await shooter.screenshot(includeCursor, stream);
-    } else if (mode === 'monitor') {
-      const index = global.display.get_current_monitor();
-      const geometry = global.display.get_monitor_geometry(index);
-      await shooter.screenshot_area(
-        geometry.x,
-        geometry.y,
-        geometry.width,
-        geometry.height,
-        stream
-      );
     }
 
-    return stream.steal_as_bytes()?.toArray?.() ?? new Uint8Array();
+    // Mirror the shell's own screenshot service: write to a real file stream,
+    // then read it back. A MemoryOutputStream did not reliably receive data
+    // from Shell.Screenshot on this build.
+    const runtimeDir = GLib.get_user_runtime_dir() ?? GLib.get_tmp_dir();
+    const path = GLib.build_filenamev([
+      runtimeDir,
+      `clipshot-capture-${GLib.uuid_string_random()}.png`,
+    ]);
+    const file = Gio.File.new_for_path(path);
+    let stream = null;
+
+    try {
+      stream = file.replace(
+        null,
+        false,
+        Gio.FileCreateFlags.REPLACE_DESTINATION,
+        null
+      );
+
+      const shooter = new Shell.Screenshot();
+      const includeCursor = this._settings.get_boolean('include-cursor');
+
+      if (mode === 'region') {
+        await shooter.screenshot_area(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+          stream
+        );
+      } else if (mode === 'window') {
+        await shooter.screenshot_window(
+          this._settings.get_boolean('include-window-frame'),
+          includeCursor,
+          stream
+        );
+      } else if (mode === 'screen') {
+        await shooter.screenshot(includeCursor, stream);
+      } else if (mode === 'monitor') {
+        const index = global.display.get_current_monitor();
+        const geometry = global.display.get_monitor_geometry(index);
+        await shooter.screenshot_area(
+          geometry.x,
+          geometry.y,
+          geometry.width,
+          geometry.height,
+          stream
+        );
+      }
+
+      try {
+        stream.close(null);
+      } catch {
+        // Shell.Screenshot may already have closed it.
+      }
+      stream = null;
+
+      const [ok, contents] = file.load_contents(null);
+      if (!ok)
+        throw new Error('failed to read capture file');
+
+      console.log(`clipshot: capture ${mode} produced ${contents.length} bytes`);
+      return contents;
+    } finally {
+      if (stream) {
+        try {
+          stream.close(null);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        file.delete(null);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   _setClipboardText(text) {
