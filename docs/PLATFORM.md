@@ -139,7 +139,8 @@ GNOME associates the running window with the desktop file by that name/ID. The f
 app icon is raster-only so the app grid uses the big transparent composition; a full-color
 scalable SVG is deliberately not installed. `clipshot --show` calls `ShowHistory` on the
 resident app over D-Bus; the desktop entry uses it. The panel button uses
-`org.clipshot.App-symbolic`; the dock and app grid use the PNGs.
+`org.clipshot.App-symbolic`; the dock and app grid use the PNGs. The panel button fills the
+panel height and uses a 10px hpadding so its hover pill matches the other panel indicators.
 
 ## Nested development shell
 
@@ -299,7 +300,8 @@ Headless sessions may have no audio device, so the sound call fails soft.
 - Region selectors (`AreaSelector`) are one full-stage modal widget. Right-click during a
   left-button drag resets `_start`/`_last`, hides the rectangle and keeps the selector open;
   the next left press starts a fresh region.
-- The history window shows thumbnails and opens a full-image preview from the managed path.
+- The manager window shows thumbnails and opens the full-resolution manager copy in an
+  in-window preview page.
 
 ## Embedder measured on this machine
 

@@ -98,6 +98,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   is already per-user.
 - `Search` returns stored text. Any same-user process could read the history; this is inherent
   to a user-level clipboard manager.
+- The desktop entry runs `clipshot --show`, which only calls `ShowHistory` on the resident app;
+  it has no access to clipboard contents, capture, or storage beyond that method.
 - The extension is trusted code running in gnome-shell. Do not let the app send arbitrary
   shell commands or file paths to it beyond the documented clipboard/capture/paste methods.
 - Never expose a method that deletes arbitrary files or writes arbitrary paths from the app.

@@ -202,8 +202,9 @@ second navigation page, so there is no second window and no dialog stacking.
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
   starts and finishes; the row status and footer spinner update in place. Every row shows
-  `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` after the source and time. A restart
-  turns unfinished rows into `Not indexed` instead of leaving a permanent spinner.
+  `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` after the source and time, before the
+  pinned badge. A restart turns unfinished rows into `Not indexed` instead of leaving a
+  permanent spinner.
 
 ## Storage
 

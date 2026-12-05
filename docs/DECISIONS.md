@@ -51,12 +51,12 @@ of guessing.
 **Context:** The brief specified relm4 and separate popup/history windows. The product is one
 searchable list; relm4's component layer adds concepts without a runtime benefit.
 
-**Decision:** Plain `gtk4-rs` + libadwaita. One pre-created `ApplicationWindow` with compact
-and expanded modes. `relm4` removed.
+**Decision:** Plain `gtk4-rs` + libadwaita. One pre-created `AdwApplicationWindow` with a
+`GtkListBox` history page, filters and an in-window preview page. `relm4` removed.
 
-**Consequences:** Fewer dependencies and less UI code. Focus/paste remains a hard gate at M2;
-if reliable focus cannot be achieved, the fallback is a shell-native quick picker (GCH style)
-while the GTK window remains the manager.
+**Consequences:** Fewer dependencies and less UI code. Focus/paste remains a hard gate; if
+reliable focus cannot be achieved, the fallback is a shell-native quick picker (GCH style)
+while the GTK window remains the manager. The formal four-app paste matrix is still pending.
 
 ## ADR-005 — PP-OCRv6 small det + small rec
 
@@ -130,8 +130,9 @@ with zbus exporting `org.clipshot.App`.
 and exports `/org/clipshot/App`. Single-instance enforcement comes from name ownership. The
 application is held (`hold()`) and starts hidden under systemd.
 
-**Consequences:** `busctl` works as specified and a second instance exits. GApplication's
-desktop activation is not used.
+**Consequences:** `busctl` works as specified and a second instance exits. The desktop entry
+activates the resident app with `clipshot --show` (a `ShowHistory` D-Bus call); GApplication's
+own desktop activation is not used.
 
 ## ADR-010 — SQLite dedupe and retention
 
@@ -267,8 +268,8 @@ can retry indexing.
 
 **Context:** GNOME associates a running window's dash icon with a desktop file. clipshot is a
 resident systemd service started hidden, so without a desktop entry the app identity is not
-visible in the dash/app grid, and clicking an icon could do nothing. The owner supplied a white
-line-art logo as PNG and SVG.
+visible in the dash/app grid, and clicking an icon could do nothing. The owner supplied a
+line-art logo as PNG and SVG; the final PNG is the black clipboard design.
 
 **Decision:** Install the app as `org.clipshot.App` everywhere: GTK application ID, window icon
 name, desktop file `org.clipshot.App.desktop`, `StartupWMClass`, and icon theme name. Install

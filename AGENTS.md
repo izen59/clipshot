@@ -122,9 +122,10 @@ required for the real session to load changed extension code.
 | S5 | deferred VLM/table action | out of v1 |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
-preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), and
-the manager window with hybrid search, All/Text/Images/Pinned filters, row actions,
-in-window text/image previews, a pause banner, empty states and per-item embedding status.
+preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
+manager window with hybrid search, All/Text/Images/Pinned filters, row actions, in-window
+text/image previews, a pause banner, empty states and per-item embedding status, plus the
+app/dock/panel icons and the `clipshot --show` desktop entry.
 
 Definition of done for every stage:
 
@@ -205,7 +206,7 @@ Never move large images through JSON; D-Bus `ay` is fine.
   Q8. The current official `ggml-org/embeddinggemma-2-GGUF` `main` projector is a mis-uploaded
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official
   revision `bfcd298762` also works, but do not switch to the official `main`. If the projector
-  is missing, `embed_image` falls back to the screenshot's OCR text.
+  is missing, `embed_image` falls back to the image's hidden OCR text.
 - OCR rec width matters: keep the aspect-preserving width clamp at [320, 3200] (see
   `src/ocr.rs`). At 960 px a 1000 px-wide 13 px line is compressed 3-4x and drops whole
   characters; 3200 px is PP-OCRv6's deployment maximum and restores small UI text.
@@ -223,6 +224,11 @@ Never move large images through JSON; D-Bus `ay` is fine.
 - Do not install a full-color scalable `org.clipshot.App.svg`. GNOME prefers it at app-grid
   sizes; the old one produced a small clipboard inside a dark tile. The full-color icon is
   raster-only (256/512 PNGs) and the scalable icon is the symbolic panel glyph.
+- The panel button must fill the panel height (`y_align FILL`, `y_expand`) and keep the standard
+  pill width (`-natural-hpadding: 10px`) and 1.2em glyph; otherwise its hover pill is much
+  smaller than the other indicators. The glyph is `org.clipshot.App-symbolic`; changing its
+  size/padding or the button class requires a logout/login to reload
+  `extension.js`/`stylesheet.css`.
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.

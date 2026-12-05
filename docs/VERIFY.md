@@ -48,8 +48,10 @@ clipshot --show
 Expected: the desktop file validates, `org.clipshot.App` resolves to the PNGs at all sizes,
 `clipshot --show` presents the window without starting a second service, the app grid shows
 the big transparent clipboard with no dark tile or second border, and the panel button shows
-the clipboard outline instead of `edit-copy-symbolic`. Changing `extension.js` requires one
-logout/login on Wayland. While the window is focused,
+the clipboard outline instead of `edit-copy-symbolic`. Hover the panel button: the pill should
+fill the panel height and match the width/spacing of the other indicators, with the glyph
+centered. Changing `extension.js` or `stylesheet.css` requires one logout/login on Wayland.
+While the window is focused,
 `gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell
 --method org.clipshot.Shell.Debug` reports `"focus":"org.clipshot.App"`.
 
@@ -159,7 +161,7 @@ Also verify:
 
 - after paste, no duplicate history row was created by clipshot's own write;
 - Esc hides the window and leaves the clipboard unchanged;
-- clicking another window hides the popup (focus-out) without pasting.
+- clicking another window does not trigger a paste; the manager is a normal window and stays open.
 
 If focus or paste fails on 1+ apps, stop and switch to the shell-native quick-picker fallback
 described in ADR-004. Do not paper over it with delays.
@@ -242,7 +244,7 @@ gsettings get org.gnome.shell.keybindings screenshot-window
 # expected: @as [] for all three (Print, Shift+Print and Alt+Print unbound)
 ```
 
-The right-click menu should show only Screenshot region, Screenshot window, Screenshot monitor,
+The panel icon menu should show only Screenshot region, Screenshot window, Screenshot monitor,
 OCR region, then History, Pause and Quit. There is no full-screen item and no W/F/M/O shortcut.
 
 Region selector cancel: start dragging a region, then press the right mouse button while still

@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: core functionality complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, text and image previews, a pause banner and empty states. The nested harness verifies the flow; the real-session screenshot, OCR and retry gestures have been exercised. Remaining: a settings page, a formal four-app paste matrix and llama-server idle/resource tuning. The VLM table action is post-v1.
+> **Status: core functionality complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, text and image previews, a pause banner, empty states and per-item embedding status. The nested harness verifies the flow; the real-session screenshot, OCR, retry, manager UI and icon checks have been exercised. Remaining: a settings page, a formal four-app paste matrix and llama-server idle/resource tuning. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -39,6 +39,8 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libvulkan1 sqlite3
 The core library builds and tests **without GTK**:
 
 ```bash
+cargo fmt --all -- --check
+cargo check --lib --no-default-features
 cargo test --lib --no-default-features
 cargo clippy --lib --no-default-features -- -D warnings
 ```
@@ -159,9 +161,9 @@ gsettings reset org.gnome.shell.keybindings screenshot-window
 ```
 
 Screenshots play the system screen-capture sound and show a small preview at the bottom-right
-for about 2.5 seconds. In the region selector, right-clicking while you are still holding the
-left button discards the current rectangle and lets you draw again. The panel icon's right-click
-menu exposes the three screenshot actions, OCR, History, Pause and Quit. Screenshot actions only
+for about 2.4 seconds. In the region selector, right-clicking while you are still holding the
+left button discards the current rectangle and lets you draw again. The panel icon menu
+exposes the three screenshot actions, OCR, History, Pause and Quit. Screenshot actions only
 save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
 The clipboard manager sees the new clipboard owner, pulls the image, keeps its own independent
