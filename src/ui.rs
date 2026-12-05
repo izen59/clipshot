@@ -123,6 +123,15 @@ row:selected .clipshot-row-menu {
 .clipshot-footer {
   border-top: 1px solid alpha(@borders, 0.7);
 }
+.clipshot-selection-bar {
+  background-color: alpha(@accent_color, 0.10);
+  border-top: 1px solid alpha(@borders, 0.9);
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.clipshot-selection-label {
+  font-weight: 600;
+}
 .clipshot-preview {
   background-color: #151517;
 }
@@ -178,6 +187,11 @@ struct Ui {
     empty: adw::StatusPage,
     count: gtk::Label,
     hint: gtk::Label,
+    selection_bar: gtk::Box,
+    selection_label: gtk::Label,
+    selection_copy: gtk::Button,
+    selection_pin: gtk::Button,
+    selection_forget: gtk::Button,
     spinner: gtk::Spinner,
     banner: adw::Banner,
     pause_button: gtk::Button,
@@ -192,6 +206,7 @@ struct Ui {
     filter: Cell<Filter>,
     paused: Cell<bool>,
     search_pending: Cell<bool>,
+    suppress_activation: Cell<bool>,
     db: Arc<Db>,
     handle: AppHandle,
 }
@@ -281,7 +296,7 @@ pub fn build(
     filters.append(&filter_pinned);
 
     let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
+        .selection_mode(gtk::SelectionMode::Multiple)
         .show_separators(false)
         .build();
     list.add_css_class("clipshot-list");
@@ -334,11 +349,36 @@ pub fn build(
     footer.append(&count);
     footer.append(&hint);
 
+    let selection_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    selection_bar.add_css_class("clipshot-selection-bar");
+    selection_bar.set_margin_start(14);
+    selection_bar.set_margin_end(14);
+    selection_bar.set_visible(false);
+
+    let selection_label = gtk::Label::new(None);
+    selection_label.set_xalign(0.0);
+    selection_label.set_hexpand(true);
+    selection_label.add_css_class("caption");
+    selection_label.add_css_class("clipshot-selection-label");
+
+    let selection_copy = gtk::Button::with_label("Copy");
+    selection_copy.add_css_class("flat");
+    let selection_pin = gtk::Button::with_label("Pin");
+    selection_pin.add_css_class("flat");
+    let selection_forget = gtk::Button::with_label("Forget");
+    selection_forget.add_css_class("destructive-action");
+
+    selection_bar.append(&selection_label);
+    selection_bar.append(&selection_copy);
+    selection_bar.append(&selection_pin);
+    selection_bar.append(&selection_forget);
+
     let main_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main_box.append(&banner);
     main_box.append(&search_wrap);
     main_box.append(&filters);
     main_box.append(&stack);
+    main_box.append(&selection_bar);
     main_box.append(&footer);
 
     let toast = adw::ToastOverlay::new();
@@ -367,6 +407,11 @@ pub fn build(
         empty,
         count,
         hint,
+        selection_bar,
+        selection_label,
+        selection_copy,
+        selection_pin,
+        selection_forget,
         spinner,
         banner,
         pause_button,
@@ -381,6 +426,7 @@ pub fn build(
         filter: Cell::new(Filter::All),
         paused: Cell::new(handle.paused()),
         search_pending: Cell::new(false),
+        suppress_activation: Cell::new(false),
         db,
         handle,
     });
@@ -483,6 +529,12 @@ impl Ui {
             let weak = Rc::downgrade(self);
             self.list.connect_row_activated(move |_, row| {
                 if let Some(ui) = weak.upgrade() {
+                    if ui.suppress_activation.replace(false) {
+                        return;
+                    }
+                    if ui.selected_items().len() > 1 {
+                        ui.select_only_row(row);
+                    }
                     let index = row.index();
                     if index >= 0 {
                         if let Some(item) = ui.items.borrow().get(index as usize).cloned() {
@@ -499,8 +551,35 @@ impl Ui {
                 if let Some(ui) = weak.upgrade() {
                     ui.update_hint_text();
                     ui.update_selection_styles();
+                    ui.update_selection_actions();
                 }
             });
+        }
+
+        {
+            let weak = Rc::downgrade(self);
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(1);
+            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+            gesture.connect_pressed(move |gesture, _n_press, _x, y| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let state = gesture.current_event_state();
+                let extend = state.intersects(
+                    gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK,
+                );
+                // GTK only applies Ctrl/Shift selection when single-click
+                // activation is off; it also activates on Ctrl+click otherwise.
+                ui.list.set_activate_on_single_click(!extend);
+                ui.suppress_activation.set(extend);
+                if extend {
+                    ui.list.grab_focus();
+                } else if ui.list.row_at_y(y as i32).is_none() {
+                    ui.list.unselect_all();
+                }
+            });
+            self.list.add_controller(gesture);
         }
 
         for (button, filter) in [
@@ -540,6 +619,33 @@ impl Ui {
 
         {
             let weak = Rc::downgrade(self);
+            self.selection_copy.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.copy_selected_text();
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(self);
+            self.selection_pin.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.toggle_selected_pin();
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(self);
+            self.selection_forget.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.forget_selected();
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(self);
             let controller = gtk::EventControllerKey::new();
             controller.set_propagation_phase(gtk::PropagationPhase::Capture);
             controller.connect_key_pressed(move |_, key, _, modifiers| {
@@ -552,7 +658,11 @@ impl Ui {
 
                 if key == gtk::gdk::Key::Escape {
                     if main {
-                        ui.window.set_visible(false);
+                        if ui.selected_items().len() > 1 {
+                            ui.unselect_all_items();
+                        } else {
+                            ui.window.set_visible(false);
+                        }
                     } else {
                         ui.close_preview();
                     }
@@ -560,6 +670,14 @@ impl Ui {
                 }
                 if !main {
                     return glib::Propagation::Proceed;
+                }
+                if ctrl && lower == gtk::gdk::Key::a {
+                    // Let the search entry keep Ctrl+A when it has text to select.
+                    if ui.search.has_focus() && !ui.search.text().is_empty() {
+                        return glib::Propagation::Proceed;
+                    }
+                    ui.select_all_items();
+                    return glib::Propagation::Stop;
                 }
                 if key == gtk::gdk::Key::Up {
                     ui.move_selection(-1);
@@ -582,7 +700,9 @@ impl Ui {
                     ui.search.select_region(0, -1);
                     return glib::Propagation::Stop;
                 }
-                if key == gtk::gdk::Key::Delete && (ctrl || ui.search.text().trim().is_empty()) {
+                if key == gtk::gdk::Key::Delete
+                    && (ctrl || ui.list.has_focus() || ui.search.text().trim().is_empty())
+                {
                     ui.forget_selected();
                     return glib::Propagation::Stop;
                 }
@@ -732,7 +852,11 @@ impl Ui {
             .filter(|item| filter.matches(item))
             .collect();
 
-        let previous = self.selected_item().map(|item| item.id);
+        let previous: Vec<i64> = if select_first {
+            Vec::new()
+        } else {
+            self.selected_items().iter().map(|item| item.id).collect()
+        };
 
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
@@ -743,6 +867,7 @@ impl Ui {
             *self.items.borrow_mut() = Vec::new();
             self.update_count(0);
             self.show_empty_state();
+            self.update_selection_actions();
             self.update_hint_text();
             return;
         }
@@ -755,18 +880,35 @@ impl Ui {
         self.stack.set_visible_child_name("list");
         self.update_count(self.items.borrow().len());
 
-        let target = if select_first {
-            Some(0)
-        } else {
-            previous.and_then(|id| self.items.borrow().iter().position(|item| item.id == id))
-        };
-        let target = target.unwrap_or(0);
+        let indices: Vec<i32> = self
+            .items
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| previous.contains(&item.id))
+            .map(|(index, _)| index as i32)
+            .collect();
 
-        if let Some(row) = self.list.row_at_index(target as i32) {
-            self.list.select_row(Some(&row));
+        let mut first_target = None;
+        for index in indices {
+            if let Some(row) = self.list.row_at_index(index) {
+                self.list.select_row(Some(&row));
+                first_target.get_or_insert(row);
+            }
+        }
+
+        if first_target.is_none() {
+            first_target = self.list.row_at_index(0);
+            if let Some(row) = &first_target {
+                self.list.select_row(Some(row));
+            }
+        }
+
+        if let Some(row) = first_target {
             self.scroll_to_row(&row);
         }
         self.update_selection_styles();
+        self.update_selection_actions();
         self.update_hint_text();
     }
 
@@ -863,11 +1005,16 @@ impl Ui {
         gesture.set_button(3);
         let button = menu_button.clone();
         let weak_row = row.downgrade();
-        let weak_list = self.list.downgrade();
+        let weak_ui = Rc::downgrade(self);
+        let menu_item = item.clone();
         gesture.connect_pressed(move |_, _, _, _| {
-            if let (Some(row), Some(list)) = (weak_row.upgrade(), weak_list.upgrade()) {
-                list.select_row(Some(&row));
+            let (Some(row), Some(ui)) = (weak_row.upgrade(), weak_ui.upgrade()) else {
+                return;
+            };
+            if !row.is_selected() {
+                ui.select_only_row(&row);
             }
+            ui.set_row_menu(&button, &menu_item);
             button.popup();
         });
         row.add_controller(gesture);
@@ -965,7 +1112,134 @@ impl Ui {
         }
         actions.add_action(&forget);
 
+        let copy_selected = gtk::gio::SimpleAction::new("copy-selected", None);
+        {
+            let weak = Rc::downgrade(self);
+            copy_selected.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.copy_selected_text();
+                }
+            });
+        }
+        actions.add_action(&copy_selected);
+
+        let pin_selected = gtk::gio::SimpleAction::new("pin-selected", None);
+        {
+            let weak = Rc::downgrade(self);
+            pin_selected.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_selected_pinned(true);
+                }
+            });
+        }
+        actions.add_action(&pin_selected);
+
+        let unpin_selected = gtk::gio::SimpleAction::new("unpin-selected", None);
+        {
+            let weak = Rc::downgrade(self);
+            unpin_selected.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_selected_pinned(false);
+                }
+            });
+        }
+        actions.add_action(&unpin_selected);
+
+        let forget_selected = gtk::gio::SimpleAction::new("forget-selected", None);
+        {
+            let weak = Rc::downgrade(self);
+            forget_selected.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.forget_selected();
+                }
+            });
+        }
+        actions.add_action(&forget_selected);
+
         row.insert_action_group("item", Some(&actions));
+
+        let menu = gtk::gio::Menu::new();
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        let button = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Actions")
+            .popover(&popover)
+            .build();
+        button.set_has_frame(false);
+        button.set_valign(gtk::Align::Center);
+        button.add_css_class("clipshot-row-menu");
+
+        let weak_row = row.downgrade();
+        let weak_ui = Rc::downgrade(self);
+        let menu_item = item.clone();
+        button.connect_activate(move |button| {
+            let (Some(row), Some(ui)) = (weak_row.upgrade(), weak_ui.upgrade()) else {
+                return;
+            };
+            if !row.is_selected() {
+                ui.select_only_row(&row);
+            }
+            ui.set_row_menu(button, &menu_item);
+        });
+
+        button
+    }
+
+    /// Rebuild the row menu just before it opens, so a multi-selection offers
+    /// batch actions and a single selection keeps the item-specific ones.
+    fn set_row_menu(&self, button: &gtk::MenuButton, item: &Item) {
+        let Some(popover) = button.popover() else {
+            return;
+        };
+        let Ok(popover) = popover.downcast::<gtk::PopoverMenu>() else {
+            return;
+        };
+        popover.set_menu_model(Some(&self.build_row_menu(item)));
+    }
+
+    fn build_row_menu(&self, item: &Item) -> gtk::gio::Menu {
+        let selected = self.selected_items();
+        let menu = gtk::gio::Menu::new();
+
+        if selected.len() > 1 {
+            let count = selected.len();
+            let text_count = selected
+                .iter()
+                .filter(|item| item.kind == "text" && item.text.is_some())
+                .count();
+
+            let actions = gtk::gio::Menu::new();
+            if text_count > 0 {
+                let label = if text_count == 1 {
+                    "Copy 1 Text Item".to_owned()
+                } else {
+                    format!("Copy {text_count} Text Items")
+                };
+                actions.append(Some(&label), Some("item.copy-selected"));
+            }
+
+            let all_pinned = selected.iter().all(|item| item.pinned);
+            let label = if all_pinned {
+                format!("Unpin {count} Items")
+            } else {
+                format!("Pin {count} Items")
+            };
+            let action = if all_pinned {
+                "item.unpin-selected"
+            } else {
+                "item.pin-selected"
+            };
+            actions.append(Some(&label), Some(action));
+            menu.append_section(None, &actions);
+
+            let manage = gtk::gio::Menu::new();
+            manage.append(
+                Some(&format!("Forget {count} Items")),
+                Some("item.forget-selected"),
+            );
+            menu.append_section(None, &manage);
+            return menu;
+        }
 
         let item_actions = gtk::gio::Menu::new();
         if item.kind == "image" {
@@ -983,20 +1257,9 @@ impl Ui {
         );
         manage.append(Some("Forget"), Some("item.forget"));
 
-        let menu = gtk::gio::Menu::new();
         menu.append_section(None, &item_actions);
         menu.append_section(None, &manage);
-
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        let button = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("Actions")
-            .popover(&popover)
-            .build();
-        button.set_has_frame(false);
-        button.set_valign(gtk::Align::Center);
-        button.add_css_class("clipshot-row-menu");
-        button
+        menu
     }
 
     fn item_by_id(&self, id: i64) -> Option<Item> {
@@ -1007,13 +1270,50 @@ impl Ui {
             .cloned()
     }
 
+    fn selected_items(&self) -> Vec<Item> {
+        let items = self.items.borrow();
+        self.list
+            .selected_rows()
+            .into_iter()
+            .filter_map(|row| {
+                let index = row.index();
+                if index < 0 {
+                    None
+                } else {
+                    items.get(index as usize).cloned()
+                }
+            })
+            .collect()
+    }
+
+    /// The single selected item; multiple selections deliberately return none
+    /// so Enter and Space cannot act on an ambiguous target.
     fn selected_item(&self) -> Option<Item> {
-        let row = self.list.selected_row()?;
-        let index = row.index();
-        if index < 0 {
-            return None;
+        let mut items = self.selected_items();
+        if items.len() == 1 {
+            items.pop()
+        } else {
+            None
         }
-        self.items.borrow().get(index as usize).cloned()
+    }
+
+    fn select_only_row(&self, row: &gtk::ListBoxRow) {
+        self.list.unselect_all();
+        self.list.select_row(Some(row));
+    }
+
+    fn select_all_items(&self) {
+        let Some(first) = self.list.row_at_index(0) else {
+            return;
+        };
+        // select_row sets GTK's anchor for a later Shift+click.
+        self.list.select_row(Some(&first));
+        self.list.select_all();
+        self.list.grab_focus();
+    }
+
+    fn unselect_all_items(&self) {
+        self.list.unselect_all();
     }
 
     fn move_selection(&self, delta: i32) {
@@ -1028,10 +1328,9 @@ impl Ui {
             .unwrap_or(-1);
         let next = (current + delta).clamp(0, len as i32 - 1);
         if let Some(row) = self.list.row_at_index(next) {
-            self.list.select_row(Some(&row));
+            self.select_only_row(&row);
             self.scroll_to_row(&row);
         }
-        self.update_selection_styles();
     }
 
     fn update_selection_styles(&self) {
@@ -1096,9 +1395,31 @@ impl Ui {
     }
 
     fn toggle_selected_pin(self: &Rc<Self>) {
-        if let Some(item) = self.selected_item() {
-            self.toggle_pin(item);
+        let items = self.selected_items();
+        if items.is_empty() {
+            return;
         }
+        let all_pinned = items.iter().all(|item| item.pinned);
+        self.set_selected_pinned(!all_pinned);
+    }
+
+    fn set_selected_pinned(self: &Rc<Self>, pinned: bool) {
+        let ids: Vec<i64> = self.selected_items().iter().map(|item| item.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        if let Err(error) = self.db.set_pinned_many(&ids, pinned) {
+            eprintln!("clipshot: set_pinned failed: {error}");
+            return;
+        }
+        let count = ids.len();
+        self.show_toast(match (count, pinned) {
+            (1, true) => "Pinned".to_owned(),
+            (1, false) => "Unpinned".to_owned(),
+            (_, true) => format!("Pinned {count} items"),
+            (_, false) => format!("Unpinned {count} items"),
+        });
+        self.refresh(false);
     }
 
     fn toggle_pin(self: &Rc<Self>, item: Item) {
@@ -1118,9 +1439,22 @@ impl Ui {
     }
 
     fn forget_selected(self: &Rc<Self>) {
-        if let Some(item) = self.selected_item() {
-            self.forget_item(item);
+        let ids: Vec<i64> = self.selected_items().iter().map(|item| item.id).collect();
+        if ids.is_empty() {
+            return;
         }
+        if let Err(error) = self.handle.forget_many(&ids) {
+            eprintln!("clipshot: forget failed: {error}");
+            self.show_toast("Could not forget items");
+            return;
+        }
+        let count = ids.len();
+        self.show_toast(if count == 1 {
+            "Item forgotten".to_owned()
+        } else {
+            format!("{count} items forgotten")
+        });
+        self.refresh(false);
     }
 
     fn forget_item(self: &Rc<Self>, item: Item) {
@@ -1146,6 +1480,25 @@ impl Ui {
             self.handle.copy_text(text);
             self.show_toast("Copied to clipboard");
         }
+    }
+
+    fn copy_selected_text(self: &Rc<Self>) {
+        let texts: Vec<String> = self
+            .selected_items()
+            .into_iter()
+            .filter(|item| item.kind == "text")
+            .filter_map(|item| item.text)
+            .collect();
+        if texts.is_empty() {
+            return;
+        }
+        let count = texts.len();
+        self.handle.copy_text(texts.join("\n"));
+        self.show_toast(if count == 1 {
+            "Copied to clipboard".to_owned()
+        } else {
+            format!("Copied {count} text items")
+        });
     }
 
     fn preview_selected(self: &Rc<Self>) {
@@ -1300,8 +1653,8 @@ impl Ui {
         self.present_preview(page);
     }
 
-    fn show_toast(&self, message: &str) {
-        let toast = adw::Toast::new(message);
+    fn show_toast(&self, message: impl AsRef<str>) {
+        let toast = adw::Toast::new(message.as_ref());
         toast.set_timeout(2);
         self.toast.add_toast(toast);
     }
@@ -1317,9 +1670,41 @@ impl Ui {
         self.count.set_text(&format!("{n} {noun}{plural}{paused}"));
     }
 
+    fn update_selection_actions(&self) {
+        let items = self.selected_items();
+        let count = items.len();
+        if count < 2 {
+            self.selection_bar.set_visible(false);
+            return;
+        }
+
+        self.selection_bar.set_visible(true);
+        self.selection_label.set_text(&format!("{count} selected"));
+
+        let text_count = items
+            .iter()
+            .filter(|item| item.kind == "text" && item.text.is_some())
+            .count();
+        self.selection_copy.set_visible(text_count > 0);
+
+        let all_pinned = items.iter().all(|item| item.pinned);
+        self.selection_pin
+            .set_label(if all_pinned { "Unpin" } else { "Pin" });
+        self.selection_forget.set_label(&format!("Forget {count}"));
+    }
+
     fn update_hint_text(&self) {
-        let image = self
-            .selected_item()
+        let selected = self.selected_items();
+        if selected.len() > 1 {
+            self.hint.set_text("Delete to forget · Ctrl+A select all");
+            return;
+        }
+        if selected.is_empty() {
+            self.hint.set_text("↑↓ select · Ctrl+A select all");
+            return;
+        }
+        let image = selected
+            .first()
             .map(|item| item.kind == "image")
             .unwrap_or(false);
         self.hint.set_text(if image {
@@ -1427,6 +1812,7 @@ impl Ui {
         self.empty.set_child(Some(&retry));
         self.stack.set_visible_child_name("empty");
         self.count.set_text("History unavailable");
+        self.selection_bar.set_visible(false);
     }
 
     fn toggle_pause(self: &Rc<Self>) {

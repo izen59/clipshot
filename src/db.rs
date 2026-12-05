@@ -283,26 +283,55 @@ impl Db {
     }
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
-        let conn = self.connection()?;
-        conn.execute(
-            "UPDATE items SET pinned = ?1 WHERE id = ?2",
-            params![i64::from(pinned), id],
-        )?;
+        self.set_pinned_many(&[id], pinned)
+    }
+
+    pub fn set_pinned_many(&self, ids: &[i64], pinned: bool) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE items SET pinned = ?1 WHERE id = ?2")?;
+            for id in ids {
+                stmt.execute(params![i64::from(pinned), id])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
     /// Delete one row and its FTS/vector children. Returns the stored image path
     /// so the caller can remove a manager-owned copy (never a Pictures file).
     pub fn forget(&self, id: i64) -> Result<Option<String>> {
-        let conn = self.connection()?;
-        let path = conn
-            .query_row("SELECT path FROM items WHERE id = ?1", params![id], |row| {
-                row.get::<_, Option<String>>(0)
-            })
-            .optional()?
-            .flatten();
-        conn.execute("DELETE FROM items WHERE id = ?1", params![id])?;
-        Ok(path)
+        Ok(self.forget_many(&[id])?.into_iter().next())
+    }
+
+    /// Delete several rows atomically, returning the stored image paths.
+    pub fn forget_many(&self, ids: &[i64]) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let mut paths = Vec::new();
+        {
+            let mut select = tx.prepare("SELECT path FROM items WHERE id = ?1")?;
+            let mut delete = tx.prepare("DELETE FROM items WHERE id = ?1")?;
+            for id in ids {
+                if let Some(path) = select
+                    .query_row(params![id], |row| row.get::<_, Option<String>>(0))
+                    .optional()?
+                    .flatten()
+                {
+                    paths.push(path);
+                }
+                delete.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(paths)
     }
 
     /// Oldest-first image rows for retention pruning.
@@ -481,6 +510,42 @@ mod tests {
                 _ => assert!(byte.is_ascii_digit(), "{stamp}"),
             }
         }
+    }
+
+    #[test]
+    fn forget_many_deletes_rows_and_returns_paths() {
+        let db = Db::open_in_memory().unwrap();
+        let (image, _) = db
+            .insert_image(
+                "batch",
+                Some(b"thumb"),
+                Some("batch image text"),
+                None,
+                Some("/tmp/batch.png"),
+            )
+            .unwrap();
+        db.set_vector(image, &[0.1, 0.2]).unwrap();
+        let (text, _) = db.insert_text("batch text", None).unwrap();
+        let paths = db.forget_many(&[image, text, 999]).unwrap();
+
+        assert_eq!(paths, vec!["/tmp/batch.png".to_owned()]);
+        assert_eq!(db.count().unwrap(), 0);
+        assert!(db.items_by_ids(&[image, text]).unwrap().is_empty());
+        assert!(db.search_fts("batch", 10).unwrap().is_empty());
+        assert!(!db.has_vector(image).unwrap());
+    }
+
+    #[test]
+    fn pins_and_unpins_many() {
+        let db = Db::open_in_memory().unwrap();
+        let (first, _) = db.insert_text("first", None).unwrap();
+        let (second, _) = db.insert_text("second", None).unwrap();
+
+        db.set_pinned_many(&[first, second], true).unwrap();
+        assert!(db.recent(10).unwrap().iter().all(|item| item.pinned));
+
+        db.set_pinned_many(&[first, second], false).unwrap();
+        assert!(db.recent(10).unwrap().iter().all(|item| !item.pinned));
     }
 
     #[test]

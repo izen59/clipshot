@@ -79,7 +79,7 @@ it that way.
 
 ## Forget and deletion
 
-`Forget` removes in one database transaction:
+`Forget` on one item or a multi-selection removes in one database transaction:
 
 - `items` row;
 - `items_fts` entry (trigger);
@@ -88,6 +88,9 @@ it that way.
 After the commit it removes the manager-owned image file if the stored path is under
 `$XDG_DATA_HOME/clipshot/images`. It never deletes a `~/Pictures/clipshot` file. File removal is
 best-effort; a failed unlink is logged without content.
+
+Batch Copy writes only the selected text rows to the clipboard, joined with newlines. Image
+rows contribute nothing, so hidden image OCR text never leaves the manager.
 
 There is no soft-delete and no trash. The database operation is immediate. Verify with
 `docs/VERIFY.md`.

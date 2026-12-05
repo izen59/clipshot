@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: core functionality complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, text and image previews, a pause banner, empty states and per-item embedding status. The nested harness verifies the flow; the real-session screenshot, OCR, retry, manager UI and icon checks have been exercised. Remaining: a settings page, a formal four-app paste matrix and llama-server idle/resource tuning. The VLM table action is post-v1.
+> **Status: core functionality complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, empty states and per-item embedding status. The nested harness verifies the flow; the real-session screenshot, OCR, retry, manager UI and icon checks have been exercised. Remaining: a settings page, a formal four-app paste matrix and llama-server idle/resource tuning. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -189,10 +189,16 @@ matches appear first, then the hybrid embedding ranking updates the list when it
 - **Filters:** All, Text, Images and Pinned. The filter is applied to the history query and to
   the semantic results.
 - **Keyboard:** Up/Down move the selection, Enter pastes text or opens an image preview,
-  Ctrl+P pins or unpins, Ctrl+F focuses the search field, and Delete forgets the selected item
-  when the search field is empty.
+  Ctrl+P pins or unpins the selection, Ctrl+F focuses the search field, Ctrl+A selects all, and
+  Delete forgets the selected item(s) when the list has focus, Ctrl is held, or the search field
+  is empty.
+- **Multi-select:** Ctrl+click toggles rows, Shift+click selects a range, and Ctrl+A selects every
+  visible row. A selection bar appears for two or more rows with Copy (text only), Pin/Unpin and
+  Forget. Right-click or ⋮ offers the same batch actions. Clicking empty space or pressing Escape
+  clears a multi-selection.
 - **Row actions:** the ⋮ button or a right-click offers Paste/Copy/Preview for text,
-  Open Preview for images, Pin/Unpin and Forget.
+  Open Preview for images, Pin/Unpin and Forget. Right-clicking an unselected row while several
+  rows are selected makes that row the only selection.
 - **Previews:** text opens a read-only preview with a Copy button; an image opens the
   full-resolution manager copy in an in-window preview page. The back button returns to the
   list. Image OCR text is never shown.
@@ -203,7 +209,7 @@ matches appear first, then the hybrid embedding ranking updates the list when it
   `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` with a spinner. The status comes from
   the `vectors` table and the live embedding task — there is no polling or fake progress. The
   footer spinner still indicates search or indexing activity.
-- **Feedback:** pin, copy, forget and pause actions show a short toast.
+- **Feedback:** pin, copy, forget (including batch actions) and pause show a short toast.
 
 ## Docs
 

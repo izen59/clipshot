@@ -449,9 +449,15 @@ impl AppHandle {
     }
 
     pub fn forget(&self, id: i64) -> anyhow::Result<()> {
-        let path = self.db.forget(id)?;
-        self.clear_embedding(id);
-        if let Some(path) = path {
+        self.forget_many(&[id])
+    }
+
+    pub fn forget_many(&self, ids: &[i64]) -> anyhow::Result<()> {
+        let paths = self.db.forget_many(ids)?;
+        for id in ids {
+            self.clear_embedding(*id);
+        }
+        for path in paths {
             remove_managed_image(&self.paths, &path);
         }
         Ok(())

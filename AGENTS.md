@@ -123,9 +123,10 @@ required for the real session to load changed extension code.
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
-manager window with hybrid search, All/Text/Images/Pinned filters, row actions, in-window
-text/image previews, a pause banner, empty states and per-item embedding status, plus the
-app/dock/panel icons and the `clipshot --show` desktop entry.
+manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
+multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
+empty states and per-item embedding status, plus the app/dock/panel icons and the
+`clipshot --show` desktop entry.
 
 Definition of done for every stage:
 
@@ -236,6 +237,10 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   through `Gio.bus_watch_name`, so Quit/crash removes it and starting the app restores it.
   Keep the indicator's `destroy` handler in sync: the panel can dispose actors before the bus
   watch fires during logout, and touching a disposed actor logs a `Gjs-CRITICAL`.
+- `GtkListBox` with `activate-on-single-click` enabled activates on Ctrl/Shift+click and skips
+  its multiple-selection path. The manager's capture-phase click controller flips the property
+  per press; do not remove it. Batch Forget must use `Db::forget_many` in one transaction, never
+  a loop of single deletes, and batch Copy must include text rows only (never image OCR).
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.

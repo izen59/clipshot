@@ -182,21 +182,25 @@ One `AdwApplicationWindow` contains one `AdwNavigationView`. The main page holds
 (pause and menu), search entry, filter chips, history list and footer. A preview is pushed as a
 second navigation page, so there is no second window and no dialog stacking.
 
-- The list is a `GtkListBox`. Text rows show a two-line preview and a type icon; image rows show
-  a 104×68 thumbnail and `[image]`. The manager never renders image OCR text.
+- The list is a `GtkListBox` in `SelectionMode::Multiple`. Text rows show a two-line preview and
+  a type icon; image rows show a 104×68 thumbnail and `[image]`. The manager never renders image
+  OCR text. Ctrl+click toggles rows, Shift+click selects a range, and Ctrl+A selects all visible
+  rows. A selection bar appears for two or more selected rows.
 - Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
   `pinned = 1`). The same predicate is applied to hybrid results before rendering.
 - Search shows filtered FTS results immediately and starts a spinner. `request_search` runs the
   hybrid search off the GTK thread and posts `SearchResults`/`SearchFailed` with a generation
   tag, so stale answers are dropped.
 - Pin, forget, copy and pause use the same `AppHandle` paths as D-Bus. Copy calls
-  `SetClipboardText` without restoring focus or pasting. Pin/forget refresh in place and keep
-  the selected item when it is still present.
+  `SetClipboardText` without restoring focus or pasting. Batch Forget goes through
+  `Db::forget_many` in one transaction; Pin/Unpin uses `Db::set_pinned_many`. Refresh keeps all
+  selected rows that are still present.
 - Toasts are `AdwToast`; empty and error states use `AdwStatusPage`; the header pause control
   and banner share one state.
-- Escape hides the window on the main page and pops back to the list on a preview page.
-  Up/Down/Enter/Ctrl+P operate on the list; Ctrl+F focuses search; Delete forgets when the
-  search field is empty.
+- Escape clears a multi-selection first, then hides the window on the main page; on a preview
+  page it pops back to the list. Up/Down/Enter/Ctrl+P operate on the list; Ctrl+F focuses
+  search; Ctrl+A selects all; Delete forgets the selection when the list has focus, Ctrl is
+  held, or the search field is empty.
 - A text preview shows the full stored text with a Copy action. An image preview reads the
   manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
 - Indexing status is not polled. `Item.embedded` is derived from the `vectors` table, and
@@ -237,8 +241,10 @@ CREATE TABLE vectors (
 
 Triggers keep `items_fts` in sync on insert/delete/text update. Dedupe is by SHA-256: a
 duplicate copy bumps `ts`, `source_app` and repairs a missing/old `path` instead of inserting.
-`Forget` deletes the row, the FTS entry, the vector and the manager-owned image copy; FTS
-triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never deleted.
+`Forget` (single or a multi-selection) deletes the rows in one transaction, along with the FTS
+entries, vectors and manager-owned image copies; FTS triggers and `ON DELETE CASCADE` handle the
+children. A Pictures file is never deleted. Batch Copy includes text rows only and never image
+OCR text.
 
 Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
 used only for search; the manager never displays it. Full images live under

@@ -304,3 +304,25 @@ actions remain. A crash also hides the button until systemd restarts the service
 (`Restart=on-failure`). During logout the panel can dispose its actors before the bus watch
 fires, so the extension tracks the indicator's `destroy` signal and must not touch a disposed
 actor.
+
+## ADR-021 — File-manager-style multi-select and batch actions
+
+**Context:** Single-click activation pasted text or opened an image preview. Ctrl/Shift clicks
+still activated, so there was no way to build a multi-selection and forget several rows at once.
+A plain `GtkListBox` in multiple-selection mode is not enough: with `activate-on-single-click`
+enabled, GTK bypasses its Ctrl/Shift selection path on a single click and activates instead.
+
+**Decision:** Use `GtkListBox` with `SelectionMode::Multiple` and a capture-phase click
+controller that flips `activate-on-single-click` per press. A plain press enables activation
+(GTK selects and activates), while a Ctrl/Shift press disables it so GTK applies toggle or range
+selection without activating. `row_activated` turns a plain-clicked row into the sole selection
+before pasting or previewing. Ctrl+A selects all visible rows, Delete and Escape act on the
+selection, and a selection bar plus the row menu expose Copy (text rows only), Pin/Unpin and
+Forget. Batch Forget uses `Db::forget_many` in one transaction; batch pin uses
+`Db::set_pinned_many`.
+
+**Consequences:** The manager behaves like a file manager for Ctrl+click, Shift+click and
+Ctrl+A, while keeping single-click paste/preview. Selection survives a pin refresh but not a
+forget. Batch Copy joins text rows with newlines and never includes image OCR. The per-press
+`activate-on-single-click` toggle is required by GTK; removing it restores the
+Ctrl/Shift-clicks-activate bug.

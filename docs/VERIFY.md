@@ -173,18 +173,31 @@ described in ADR-004. Do not paper over it with delays.
    appears with `[image]`; the OCR text must not be visible.
 3. Click All, Text, Images and Pinned. Images shows only thumbnails; Pinned shows pinned rows;
    Text shows only text rows.
-4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page.
-5. Open the row menu with ⋮ or right-click: Paste, Copy and Preview for text; Open Preview for
-   images; Pin/Unpin and Forget. Forget removes the row and manager copy but not the Pictures
-   file.
-6. Open a text preview; Copy puts the text on the clipboard and shows a toast. Back returns to
+4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page. A
+   plain click does the same as Enter.
+5. Hold Ctrl and click several rows: each row toggles and a selection bar appears with
+   `N selected`, Copy, Pin/Unpin and Forget. Hold Shift and click another row: the range from
+   the anchor is selected. Ctrl+A selects every visible row. Click empty space or press Escape
+   to clear the multi-selection before Escape closes the window.
+6. With two or more rows selected, press Delete. All selected rows disappear, their
+   manager-owned image copies are removed (Pictures files stay), the selection bar hides, and a
+   toast reports the count. Repeat with the bar's Forget button and with the right-click/⋮
+   `Forget N Items` entry.
+7. Select several text rows and use Copy: the text is joined with newlines. Batch Copy must
+   never include image OCR text. Pin/Unpin applies to every selected row and keeps the selection
+   after refresh.
+8. Open the row menu with ⋮ or right-click on a single row: Paste, Copy and Preview for text;
+   Open Preview for images; Pin/Unpin and Forget. Right-clicking an unselected row while several
+   are selected makes it the only selection; right-clicking a selected row keeps the batch
+   selection and offers the batch actions.
+9. Open a text preview; Copy puts the text on the clipboard and shows a toast. Back returns to
    the list.
-7. Open an image preview; the full-resolution manager copy is shown, not the thumbnail and not
-   OCR text. Back returns to the list.
-8. Click pause; the banner and Resume appear and recording stops. Resume hides the banner.
-9. Search a nonsense word or filter to Images with no images; the empty state offers Clear
-   Search or Show All Items.
-10. Switch the system between light and dark style; text, selection, chips and previews stay
+10. Open an image preview; the full-resolution manager copy is shown, not the thumbnail and not
+    OCR text. Back returns to the list.
+11. Click pause; the banner and Resume appear and recording stops. Resume hides the banner.
+12. Search a nonsense word or filter to Images with no images; the empty state offers Clear
+    Search or Show All Items.
+13. Switch the system between light and dark style; text, selection, chips and previews stay
     readable.
 
 ### Embedding status
