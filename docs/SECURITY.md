@@ -158,6 +158,15 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - Licenses: PP-OCRv6 and EmbeddingGemma-2 Apache-2.0; VisionPsy2 Apache-2.0; llama.cpp MIT.
   The project's own license is intentionally undecided.
 
+## VLM (experimental)
+
+- The VLM probe is a manual developer tool; it may print fixture output to the terminal.
+- The resident app must never log VLM prompts, captions or action results; log IDs, timings and
+  error classes only.
+- If captions or actions ship, captions are hidden local search metadata like OCR text: never
+  displayed on image rows, never sent over the network, and removed by clearing the feature.
+- The VLM child only talks to `127.0.0.1`; it adds no network egress.
+
 ## Failure modes
 
 - Missing models → OCR/semantic features disabled; text history still works.

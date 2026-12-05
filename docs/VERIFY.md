@@ -449,7 +449,29 @@ gnome-extensions info clipshot@izen.local
 
 Expected: service active, extension enabled, one logout/login after first install.
 
-## 8. Troubleshooting
+## 8. VLM probe (experimental)
+
+This is a dev-only check; it does not touch history, OCR, embeddings or the manager UI.
+
+```bash
+./scripts/fetch-models.sh --vlm
+cargo run --no-default-features --example vlm_probe -- --dir /path/to/images
+```
+
+Expected:
+
+- The server starts once on GPU (Vulkan) or CPU, and the probe stops it at the end.
+- Each image prints the selected action output, elapsed seconds and character count, plus a
+  short search caption.
+- A table image yields a correct Markdown table; a code screenshot yields exact code; equations
+  yield LaTeX; a receipt yields JSON; rotated text is transcribed.
+- CSV and translation are expected to be unreliable at 850M (commas split number fields; short
+  phrases mistranslate). Do not treat those outputs as product-ready.
+- No VLM output appears in the app or its journal; only the manual probe prints it.
+
+The app must not start the VLM child during normal history or search use.
+
+## 9. Troubleshooting
 
 | Symptom | Check |
 |---|---|

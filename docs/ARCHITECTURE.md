@@ -298,7 +298,7 @@ image at all.
 | extension | app runs; history/search still work; no clipboard events, hotkeys, capture or paste |
 | OCR models | text clipboard/history/search still work; OCR action is unavailable; images still save/copy/embed but lose keyword text |
 | embedder/llama.cpp | FTS-only search; no semantic ranking |
-| VLM | table action absent; everything else works |
+| VLM | experimental probe only; no product action; everything else works |
 | DB write error | log ID/error; never crash the UI |
 
 ## Performance notes
@@ -311,6 +311,10 @@ Measured on the target machine, not hard budgets:
 | OCR, 1280×800 screen / 1232×668 window | ~0.62 s / ~0.42 s in the nested harness |
 | Text embed | ~19 ms CPU, ~30 ms Vulkan |
 | Image embed | ~3.2 s CPU; ~0.26 s first / ~0.07 s warm on Vulkan |
+| VLM search caption, warm | ~0.2–0.4 s |
+| VLM read text / code / LaTeX, warm | ~0.3 s / ~1.1 s / ~0.8 s |
+| VLM Markdown table, warm | ~1.7 s; dense 12-row table ~3.0 s |
+| VLM server start + model load | ~1 s; ~1.2 GB VRAM on the target GPU |
 | Screenshot save + clipboard + feedback | local D-Bus and disk; not separately benchmarked |
 | Cold start / popup / idle RSS | not formally benchmarked |
 
@@ -319,8 +323,12 @@ configured idle timeout stops it (default 10 minutes, `0` disables). The next em
 cold-starts it again. The Settings page can stop/restart it manually. Failure backoff and finer
 resource tuning are still planned.
 
+The experimental VLM child is separate and starts lazily on the first probe/action request. It
+loads VisionPsy2-850M plus its mmproj, is not started by normal history/search use, and the
+probe stops it explicitly. See `src/vlm.rs` and ADR-025.
+
 ## Deferred
 
-VLM table→markdown (850M + mmproj), configurable hotkeys/retention,
-annotation/upload, freeform capture, click-to-pick window, repeat-last-region, delay capture,
-and OCR tiling for very large images.
+VLM product integration (probe complete; actions and caption search pending), configurable
+hotkeys/retention, annotation/upload, freeform capture, click-to-pick window, repeat-last-region,
+delay capture, and OCR tiling for very large images.

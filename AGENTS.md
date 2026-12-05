@@ -64,10 +64,12 @@ src/settings.rs   database/server status snapshots + health report
 src/paths.rs      XDG/model/llama path resolution
 src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode, width policy
 src/infer.rs      llama-server supervision, GPU/CPU offload, text/image embeddings
+src/vlm.rs        experimental VLM runtime: separate llama-server, actions and captions
 src/mmproj.rs     one-time GGUF metadata patch: disable the unused audio encoder
 src/capture.rs    CaptureMode and extension capture proxy
 examples/ocr_probe.rs    dev-only OCR timing/accuracy probe
 examples/embed_probe.rs  dev-only llama-server/vector probe
+examples/vlm_probe.rs    dev-only VLM action/caption quality and latency probe
 extension/        GJS shell extension: hotkeys, selector, clipboard, capture, feedback
 extension/schemas/org.clipshot.keys.gschema.xml   keybindings + paste mode
 scripts/          fetch-models, fetch-llama, install, dev-nested, dev-nested-paste
@@ -85,6 +87,12 @@ cargo fmt --all -- --check
 cargo check --lib --no-default-features
 cargo test  --lib --no-default-features
 cargo clippy --lib --no-default-features -- -D warnings
+```
+
+VLM probe (dev-only, requires `./scripts/fetch-models.sh --vlm`):
+
+```bash
+cargo run --no-default-features --example vlm_probe -- --dir DIR
 ```
 
 GUI checks (GTK/libadwaita dev packages required):
@@ -120,7 +128,7 @@ required for the real session to load changed extension code.
 | S2 | one-window UI, hybrid search, paste, pin/forget, thumbnails/preview | implemented; search, filters, row actions, in-window previews and pause banner complete; Shift+Insert nested check passes; formal four-app matrix not recorded |
 | S3 | screenshot/OCR tools, clipboard image ingestion, managed image store, PP-OCRv6 | implemented; nested harness passes; real-session region/OCR/retry confirmed |
 | S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
-| S5 | deferred VLM/table action | out of v1 |
+| S5 | optional VLM image actions and caption search | probe complete; product integration pending |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
@@ -256,6 +264,17 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `AppHandle::start_idle_monitor` checks every 30 seconds; `Infer` must keep the active-request
   guard and touch activity on every embedding request so a long request cannot be stopped
   mid-flight. The Settings page writes this value back to `config.json` atomically (`0600`).
+- The VLM is optional and additive. `src/vlm.rs` runs a second `llama-server` child with
+  `qwen35`; pass `--jinja`, `--chat-template-kwargs '{"enable_thinking":false}'`, the image
+  token limits, and `-ngl all` when a DRM render node exists. It must never write OCR text,
+  item vectors, the FTS triggers or `captions` from the core path. Phase 1 is the probe only;
+  no product UI or search index is wired to it.
+- Probe findings on the target machine (14 fixtures): code, Markdown (tables/documents/UI),
+  LaTeX, receipt JSON and read-text (including rotated text OCR missed) are strong; CSV mangles
+  thousands separators and chart values, and translation of short French/German phrases is
+  unreliable. Descriptions are useful but sometimes thin; search captions are mostly useful but
+  can transcribe instead of describe. Do not wire CSV or translation into the manager without
+  re-testing.
 - Hotkey editing goes through the extension's GSettings: `GetHotkeys`/`SetHotkey`/`ResetHotkey`
   on `org.clipshot.Shell`, not a second schema copy in the app. `PauseHotkeys(true)` must wrap a
   recording session or Print/history presses will fire instead of being captured. Conflict

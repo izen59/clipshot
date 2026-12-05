@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance, embedding-server controls and hotkey editing, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. Work after v1: a formal four-app paste matrix and the VLM table action.
+> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance, embedding-server controls and hotkey editing, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. Work after v1: a formal four-app paste matrix and the optional VLM layer (currently an experimental probe; see Models).
 
 ## Why both a Rust app and an extension?
 
@@ -99,8 +99,21 @@ projection_dim 512, and works with the Unsloth Q8 text model. Do **not** use the
 projection_dim 1024 and no audio, and llama.cpp rejects it. The old official revision
 `bfcd298762` also works, but Unsloth is the consistent source.
 
-The VLM/table model is deferred (`./scripts/fetch-models.sh --vlm`). Models default to
-`${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with `CLIPSHOT_MODEL_DIR`.
+The VLM is optional and still experimental. `./scripts/fetch-models.sh --vlm` downloads
+VisionPsy2-850M q5_k_m-imat plus its mmproj (~692 MB). Judge it with the dev probe before any
+product wiring:
+
+```bash
+cargo run --no-default-features --example vlm_probe -- --dir /path/to/images
+```
+
+The probe prints latency and output for Markdown, code, LaTeX, JSON, CSV, translation,
+description, read-text and a short search caption. It starts its own `llama-server` child and
+stops it at the end. No VLM action is wired into the manager yet; see `docs/DECISIONS.md`
+ADR-025 for the measured strengths and weaknesses.
+
+Models default to `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with
+`CLIPSHOT_MODEL_DIR`.
 
 llama.cpp b12994 (36 MB Vulkan build, required for semantic search) is fetched separately:
 

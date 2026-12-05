@@ -387,3 +387,28 @@ The manager can warn about known system conflicts without pretending to detect e
 app. Restoring system screenshot shortcuts intentionally disables clipshot's screenshot hotkeys
 so the chosen GNOME binding wins; the user can then assign non-conflicting clipshot keys. GNOME
 still only loads extension code/schema changes after logout/login.
+
+## ADR-025 — The VLM is an optional, additive probe
+
+**Context:** The 850M VisionPsy2 model is small enough to run locally, but it may not be reliable
+enough to justify product UI or an index change. The VLM must never degrade the existing OCR and
+embedding search.
+
+**Decision:** Build a probe first (`src/vlm.rs` + `examples/vlm_probe.rs`). It runs a separate
+`llama-server` child (`qwen35` + `qwen3vl_merger`) and prints action output and timings only when
+invoked manually. No UI, database, FTS, or vector path is wired to it. If it ships later, image
+actions are on-demand previews, and captions use separate `captions`/`caption_vectors` tables and
+extra weighted RRF lists; OCR text and item vectors are never replaced. Captions stay opt-in,
+low-weight and clearable.
+
+**Findings (14 fixtures, target GPU):** code, Markdown tables/documents/UI, LaTeX, receipt JSON,
+and read-text are strong; read-text recovered rotated text that OCR missed. Search captions are
+usually useful, but sometimes transcribe instead of describe. Descriptions are useful but
+sometimes thin. CSV ignores quoting for thousands separators and invents chart values;
+translation is unreliable even for short French/German phrases. Warm latency is ~0.2–3.0 s and
+the child uses ~1.2 GB VRAM; the first request includes server start/model load.
+
+**Consequences:** Candidate product actions are Markdown, code, LaTeX, JSON, read text, describe
+and opt-in search captions. CSV and translation stay probe-only until re-tested. The VLM remains
+easy to remove: delete the model, the module/hooks, or the caption tables without touching OCR or
+embedding search.

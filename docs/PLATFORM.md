@@ -286,6 +286,29 @@ The patched file hash is `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a30924
 (original `90e7b023…`). `scripts/fetch-models.sh` accepts either, so it does not re-download a
 patched model. There is no video encoder in the model; video frames are images.
 
+## VLM (experimental)
+
+VisionPsy2-850M is `qwen35` (LM) + `qwen3vl_merger` (mmproj) and runs on the same b12994 Vulkan
+build. `src/vlm.rs` starts a second `llama-server` with:
+
+```bash
+-m vlm/VisionPsy2-850M-q5_k_m-imat.gguf \
+  --mmproj vlm/mmproj-VisionPsy2-850M-q8.gguf \
+  --jinja --chat-template-kwargs '{"enable_thinking":false}' \
+  --image-min-tokens 64 --image-max-tokens 8192 \
+  --ctx-size 16384 -ngl all --no-webui
+```
+
+`--chat-template-kwargs` is required: otherwise Qwen3.5 puts the answer in `reasoning_content`
+and returns an empty `content`. Verified on the RX 9060 XT: warm search caption ~0.2–0.4 s,
+read-text ~0.3 s, code ~1.1 s, LaTeX ~0.8 s, Markdown table ~1.1–3.0 s; first request includes
+about 1 s of server start/model load; the child uses ~1.2 GB VRAM. The server log is
+`~/.local/share/clipshot/llama-vlm.log`.
+
+Translation of short French/German phrases is unreliable, and CSV output ignores quoting for
+thousands separators and invents chart values. See ADR-025; do not treat those two as
+product-ready.
+
 ## Screenshot feedback
 
 After the app saves and copies a screenshot it calls `ScreenshotFeedback(png: ay)` on the

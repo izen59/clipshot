@@ -426,7 +426,7 @@ impl Server {
     }
 }
 
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
 
@@ -456,7 +456,7 @@ fn base64(data: &[u8]) -> String {
 /// A DRM render node means a usable hardware GPU backend is likely present.
 /// Without one, keep all layers on the CPU so software Vulkan (llvmpipe) is not
 /// mistaken for a GPU.
-fn gpu_present() -> bool {
+pub(crate) fn gpu_present() -> bool {
     std::fs::read_dir("/dev/dri")
         .map(|entries| {
             entries
@@ -466,7 +466,7 @@ fn gpu_present() -> bool {
         .unwrap_or(false)
 }
 
-fn free_port() -> Result<u16> {
+pub(crate) fn free_port() -> Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
 }
