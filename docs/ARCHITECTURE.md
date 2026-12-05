@@ -113,7 +113,7 @@ D-Bus-only method. The extension writes the PNG to a short-lived file under `$XD
 bytes, and deletes the file in a `finally` block before returning `ay`. The app then saves it to
 `~/Pictures/clipshot`.
 
-Hide the popup/menu first; wait ~100 ms so shell menus are not in the pixels. For window
+Hide the popup/menu first; wait ~150 ms so shell menus are not in the pixels. For window
 capture, use the previously focused window if clipshot's own window is focused.
 
 The extension is required for capture. The portal fallback described in earlier drafts is not
@@ -220,8 +220,9 @@ image at all.
 - DB: `Arc<Db>` with a `Mutex<Connection>`; operations are short and parameterised. Move long
   work off the GTK thread when ingest/OCR grows.
 - `llama-server`: one child for embeddings, ephemeral port chosen by binding `127.0.0.1:0`,
-  health-checked, reaped on exit. If it dies, the next embedding request starts a new child;
-  there is no idle unload or backoff yet. VLM would be a second, lazy child later.
+  health-checked, and killed on a graceful exit. A SIGTERM can orphan the child; the next
+  embedding request starts a fresh server. There is no idle unload or backoff yet. VLM would be
+  a second, lazy child later.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand.
 
 ## Fail-soft matrix

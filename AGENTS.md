@@ -193,6 +193,8 @@ Never move large images through JSON; D-Bus `ay` is fine.
 - The owner approved clearing GNOME's `show-screenshot-ui` (`Print`), `screenshot`
   (`Shift+Print`) and `screenshot-window` (`Alt+Print`) bindings so clipshot can use them. If a
   GNOME update restores them, re-run the `gsettings` commands in `docs/PLATFORM.md`.
+- SIGTERM does not run Rust destructors, so a llama-server child can be orphaned. The nested
+  harness reaps it with `pkill -P`; check `pgrep -af llama-server` after killing the app.
 - The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
   manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
   their self-write suppression.
