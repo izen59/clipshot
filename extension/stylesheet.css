@@ -1,5 +1,18 @@
 .clipshot-panel-icon {
-  icon-size: 16px;
+  icon-size: 1.091em;
+}
+
+/* The theme gives status icons extra padding/margin and panel buttons a wide
+   natural hpadding. Tighten both so the clipshot hit area matches the other
+   panel indicators. */
+#panel .panel-button .system-status-icon.clipshot-panel-icon {
+  padding: 0;
+  margin: 0;
+}
+
+#panel .panel-button.clipshot-panel-button {
+  -natural-hpadding: 4px;
+  -minimum-hpadding: 4px;
 }
 
 .clipshot-dim {
