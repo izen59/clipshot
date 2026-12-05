@@ -11,7 +11,7 @@ help:
 	@echo "fmt           format all Rust code"
 	@echo "fmt-check     check formatting"
 	@echo "doctor        print detected versions and model/runtime status"
-	@echo "models        download OCR + embedder models (341 MB)"
+	@echo "models        download OCR + embedder models (~855 MiB)"
 	@echo "llama         download the pinned llama.cpp prebuilt binary"
 	@echo "install       install binary, extension, service and default config"
 

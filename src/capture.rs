@@ -12,8 +12,6 @@ pub enum CaptureMode {
 }
 
 impl CaptureMode {
-    pub const ALL: [Self; 4] = [Self::Region, Self::Window, Self::Screen, Self::Monitor];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Region => "region",

@@ -1,9 +1,7 @@
-// Some dependencies are consumed by later stages; see AGENTS.md.
-#![allow(unused_crate_dependencies)]
-
 mod ui;
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use gtk::prelude::*;
 use tokio::sync::mpsc;
 
-use clipshot::db::Db;
+use clipshot::db::{Db, ReindexItem};
 use clipshot::dbus::{self, AppHandle};
 use clipshot::infer::Infer;
 use clipshot::paths::Paths;
@@ -85,7 +83,14 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
         .enable_all()
         .build()
         .context("creating tokio runtime")?;
-    let handle = AppHandle::new(tx, db, paths, filter, infer, runtime.handle().clone());
+    let handle = AppHandle::new(
+        tx,
+        db,
+        paths,
+        filter,
+        infer.clone(),
+        runtime.handle().clone(),
+    );
 
     let connection = runtime.block_on(dbus::serve(handle.clone()))?;
     runtime.spawn(async move {
@@ -112,6 +117,12 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     // Pass only the program name: our own CLI flags were parsed above and must
     // not be handled by GApplication (it rejects unknown options like --hidden).
     app.run_with_args(&["clipshot"]);
+
+    // GApplication returned: stop the embedding child while the runtime is
+    // still alive so a graceful Quit does not leave llama-server running.
+    runtime.block_on(async {
+        infer.stop().await;
+    });
     Ok(())
 }
 
@@ -164,21 +175,20 @@ impl Args {
 
 fn print_help() {
     println!(
-        "clipshot {}\n\n\
-         Usage: clipshot [OPTIONS]\n\n\
-         Options:\n\
-           --hidden      Start resident without presenting the window\n\
-           --show        Show the history window, starting the app if needed\n\
-           --doctor      Print detected versions, models and runtime status\n\
-           --backfill    Backfill embeddings for existing rows\n\
-           --version     Print version\n\
-           --help        Show this help",
+        "clipshot {}\n\nUsage: clipshot [OPTIONS]\n\nOptions:\n  --hidden      Start resident without presenting the window\n  --show        Show the history window, starting the app if needed\n  --doctor      Print detected versions, models and runtime status\n  --backfill    Embed missing text/image vectors for existing rows\n  --version     Print version\n  --help        Show this help",
         env!("CARGO_PKG_VERSION")
     );
 }
 
 fn backfill(paths: Paths) -> Result<()> {
     paths.ensure()?;
+    let status = infer::status(&paths);
+    if !status.ready {
+        bail!(
+            "backfill needs llama-server and the embedding model; run scripts/fetch-llama.sh and ./scripts/fetch-models.sh"
+        );
+    }
+
     let db = Db::open(&paths.db_path)?;
     let infer = Infer::new(paths);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -187,33 +197,87 @@ fn backfill(paths: Paths) -> Result<()> {
         .context("creating tokio runtime")?;
 
     runtime.block_on(async {
-        let mut total = 0usize;
-        loop {
-            let pending = db.items_without_vectors(32)?;
-            if pending.is_empty() {
-                break;
-            }
+        let result: Result<()> = async {
+            let mut attempted = HashSet::new();
+            let mut total = 0usize;
+            let mut failed = 0usize;
 
-            for (id, text) in pending {
-                match infer.embed_document(&text).await {
-                    Ok(vector) => {
-                        db.set_vector(id, &vector)?;
-                        total += 1;
-                        if total % 25 == 0 {
-                            println!("embedded {total} item(s)…");
+            loop {
+                let pending = db.missing_vector_items(32)?;
+                let next: Vec<ReindexItem> = pending
+                    .into_iter()
+                    .filter(|item| attempted.insert(item.id))
+                    .collect();
+                if next.is_empty() {
+                    break;
+                }
+
+                for item in next {
+                    match embed_backfill_item(&infer, &item).await {
+                        Ok(vector) => {
+                            db.set_vector(item.id, &vector)?;
+                            total += 1;
+                            if total % 25 == 0 {
+                                println!("embedded {total} item(s)…");
+                            }
                         }
-                    }
-                    Err(error) => {
-                        eprintln!("clipshot: backfill stopped at item {id}: {error}");
-                        return Err(error);
+                        Err(error) => {
+                            eprintln!("clipshot: backfill item {} failed: {error}", item.id);
+                            failed += 1;
+                        }
                     }
                 }
             }
-        }
 
-        println!("backfill complete: {total} item(s)");
-        Ok(())
+            println!("backfill complete: {total} item(s), {failed} failed");
+            Ok(())
+        }
+        .await;
+
+        // Stop the child before the runtime is dropped; otherwise the process
+        // can outlive this one and keep the model loaded.
+        infer.stop().await;
+        result
     })
+}
+
+async fn embed_backfill_item(infer: &Infer, item: &ReindexItem) -> Result<Vec<f32>> {
+    if item.kind == "image" {
+        if let Some(path) = item.path.as_deref() {
+            match std::fs::read(path) {
+                Ok(bytes) => match infer.embed_image(&bytes, image_mime(path)).await {
+                    Ok(vector) => return Ok(vector),
+                    Err(error) => eprintln!(
+                        "clipshot: backfill image {} embedding failed ({error}); using OCR text",
+                        item.id
+                    ),
+                },
+                Err(error) => eprintln!(
+                    "clipshot: backfill could not read image {} ({error}); using OCR text",
+                    item.id
+                ),
+            }
+        }
+    }
+
+    let text = item
+        .text
+        .as_deref()
+        .context("item has no text or readable image file")?;
+    infer.embed_document(text).await
+}
+
+fn image_mime(path: &str) -> &'static str {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        _ => "image/png",
+    }
 }
 
 fn doctor(paths: &Paths) -> Result<()> {

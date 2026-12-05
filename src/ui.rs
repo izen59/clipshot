@@ -820,7 +820,13 @@ impl Ui {
         self.refresh(select_first);
 
         if !query.trim().is_empty() {
-            self.handle.request_search(query.to_string(), next);
+            let filter = self.filter.get();
+            self.handle.request_search(
+                query.to_string(),
+                filter.kind().map(str::to_owned),
+                filter.pinned_only(),
+                next,
+            );
         }
     }
 
@@ -1824,6 +1830,7 @@ impl Ui {
                 if self.reindex_active.get() && text.contains("Reindex") {
                     self.reindex_active.set(false);
                     widgets.db_reindex_button.set_sensitive(true);
+                    widgets.db_embeddings.set_subtitle(&text);
                 }
                 if text.starts_with("Database check failed") {
                     widgets.db_integrity.set_subtitle("Check failed");
@@ -1915,6 +1922,8 @@ impl Ui {
                 if server.gpu { "GPU" } else { "CPU" },
                 health
             )
+        } else if !llama.embedder_ready {
+            "Stopped · embedding model missing".to_owned()
         } else {
             "Stopped · starts on the next embedding/search".to_owned()
         };
@@ -1928,9 +1937,7 @@ impl Ui {
         widgets
             .llama_restart_button
             .set_label(if server.running { "Restart" } else { "Start" });
-        widgets
-            .llama_stop_button
-            .set_sensitive(server.running && can_start);
+        widgets.llama_stop_button.set_sensitive(server.running);
     }
 
     fn apply_settings_health(&self, widgets: &SettingsWidgets, report: &HealthReport) {

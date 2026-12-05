@@ -13,8 +13,6 @@ use crate::paths::Paths;
 use crate::secrets::SecretFilter;
 use crate::settings::{HealthReport, SettingsSnapshot};
 
-/// Reject absurd clipboard payloads before decoding them.
-const MAX_CLIPBOARD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Retention for manager-owned clipboard images: age out unpinned rows.
 const MAX_IMAGE_ITEMS: usize = 500;
 const MAX_IMAGE_STORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -321,6 +319,7 @@ impl AppHandle {
                     text: "Reindex needs the llama-server binary and embedding model".to_owned(),
                     error: true,
                 });
+                handle.settings_snapshot();
                 return;
             }
 
@@ -427,6 +426,7 @@ impl AppHandle {
                 text: "Embedding server action is already running".to_owned(),
                 error: false,
             });
+            self.settings_snapshot();
             return;
         }
 
@@ -458,6 +458,7 @@ impl AppHandle {
                 text: "Embedding server action is already running".to_owned(),
                 error: false,
             });
+            self.settings_snapshot();
             return;
         }
 
@@ -827,16 +828,25 @@ impl AppHandle {
         let results = crate::search::hybrid(&self.db, &self.infer, query, limit).await?;
         Ok(results
             .into_iter()
-            .map(|(item, score)| (item.id.to_string(), item.text.unwrap_or_default(), score))
+            .map(|(item, score)| (item.id.to_string(), item.display_text(), score))
             .collect())
     }
 
     /// Used by the GTK search entry: run semantic search off the main thread and
     /// post the results back with a generation tag so stale answers are ignored.
-    pub fn request_search(&self, query: String, generation: u64) {
+    pub fn request_search(
+        &self,
+        query: String,
+        kind: Option<String>,
+        pinned_only: bool,
+        generation: u64,
+    ) {
         let handle = self.clone();
         self.runtime.spawn(async move {
-            match handle.search_items(&query, 100).await {
+            match handle
+                .search_items(&query, 100, kind.as_deref(), pinned_only)
+                .await
+            {
                 Ok(items) => {
                     let _ = handle
                         .tx
@@ -850,12 +860,20 @@ impl AppHandle {
         });
     }
 
-    async fn search_items(&self, query: &str, limit: u32) -> anyhow::Result<Vec<Item>> {
-        Ok(crate::search::hybrid(&self.db, &self.infer, query, limit)
-            .await?
-            .into_iter()
-            .map(|(item, _)| item)
-            .collect())
+    async fn search_items(
+        &self,
+        query: &str,
+        limit: u32,
+        kind: Option<&str>,
+        pinned_only: bool,
+    ) -> anyhow::Result<Vec<Item>> {
+        Ok(
+            crate::search::hybrid_filtered(&self.db, &self.infer, query, limit, kind, pinned_only)
+                .await?
+                .into_iter()
+                .map(|(item, _)| item)
+                .collect(),
+        )
     }
 
     fn embed_item(&self, id: i64, text: String) {
@@ -1082,11 +1100,11 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         if bytes.is_empty() {
             return Ok(());
         }
-        if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        if bytes.len() > handle.filter.max_image_bytes() {
             eprintln!(
                 "clipshot: dropped clipboard image ({} bytes exceeds {} limit)",
                 bytes.len(),
-                MAX_CLIPBOARD_IMAGE_BYTES
+                handle.filter.max_image_bytes()
             );
             return Ok(());
         }

@@ -52,7 +52,7 @@ of guessing.
 searchable list; relm4's component layer adds concepts without a runtime benefit.
 
 **Decision:** Plain `gtk4-rs` + libadwaita. One pre-created `AdwApplicationWindow` with a
-`GtkListBox` history page, filters and an in-window preview page. `relm4` removed.
+`GtkListBox` history page, filters, in-window preview and settings pages. `relm4` removed.
 
 **Consequences:** Fewer dependencies and less UI code. Focus/paste remains a hard gate; if
 reliable focus cannot be achieved, the fallback is a shell-native quick picker (GCH style)

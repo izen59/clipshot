@@ -145,9 +145,9 @@ impl Infer {
             .context("calling llama-server /v1/embeddings")?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            bail!("embedding request failed ({status}): {body}");
+            // Never include the response body: llama-server can echo request
+            // content in validation errors, which may be clipboard text.
+            bail!("embedding request failed ({})", response.status());
         }
 
         let body: serde_json::Value = response.json().await?;

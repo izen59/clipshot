@@ -209,10 +209,10 @@ described in ADR-004. Do not paper over it with delays.
    issues · 0 malformed vectors · 0 missing image files` and a toast confirms it. Rename one
    manager-owned image file under `$XDG_DATA_HOME/clipshot/images` and check again: the report
    must show a missing image file; restore the file afterwards.
-3. Click Reindex when vectors are missing. The row shows progress, each affected row updates its
-   embedding badge, and the finished toast reports the count. Text and image rows must both be
-   recovered; an image whose file is missing falls back to its stored OCR text. Reindex with no
-   missing vectors reports `Nothing to reindex`.
+3. Click Reindex when vectors are missing or malformed. The row shows progress, each affected
+   row updates its embedding badge, and the finished toast reports the count. Text and image rows
+   must both be recovered; an image whose file is missing falls back to its stored OCR text.
+   Reindex with no missing/malformed vectors reports `Nothing to reindex`.
 4. Click Optimize. The database size should shrink or stay the same and a toast confirms the
    operation. Click Rebuild Index; keyword search must still return the same rows afterwards.
 5. The embedding server section shows the llama-server binary, embedder/projector readiness and
@@ -306,7 +306,7 @@ Capture checks:
 1. Screenshot region: `Print`, drag around a paragraph.
    - the selection overlay appears;
    - the system screenshot sound plays;
-   - a small preview of the captured image appears bottom-right and fades after ~2.5 s;
+   - a small preview of the captured image appears bottom-right and fades after ~2.4 s;
    - the clipboard contains `image/png` (paste the image into a document);
    - a PNG appears in `~/Pictures/clipshot`, named `clipshot-YYYY-MM-DDTHH:MM:SS.png` in
      local time (a `-N` suffix means two captures shared the same second);
@@ -326,14 +326,13 @@ Capture checks:
 4. Screenshot window: focus a text window, `Shift+Print`; the saved PNG is the window, not
    the desktop; the thumbnail/preview matches.
 5. Screenshot monitor: `Alt+Print`; the saved PNG matches the current monitor.
-6. History: `Super+Shift+V` opens the manager.
+6. Clipboard manager: `Super+Shift+V` opens the manager.
 7. Disable the extension, restart the app, try region capture. Expected: capture returns an
    error (`capture cancelled or empty`/D-Bus failure); there is no portal fallback yet.
-   History and search still work.
+   The manager and search still work.
 
-After changing `extension.js`, log out/in once: Wayland caches extension modules. Until then
-`SetClipboardImage` from the old module suppresses `owner-changed`, so screenshots are saved and
-copied but no history row is created, and feedback is unavailable.
+After changing `extension.js`, log out/in once: Wayland caches extension modules. Until then the
+old module keeps running.
 
 HiDPI/multi-monitor: confirm region/window/monitor at the current scale, then mixed 1x/1.5x/2x
 setups. Check for offset/half-sized selections and double scaling before claiming support.
@@ -391,8 +390,9 @@ busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search \
 Expected: the `EADDRINUSE` item in the top 3 (after embeddings are backfilled/ingested).
 
 The nested harness performs this automatically: it captures a fixture containing `EADDRINUSE`,
-waits for vectors, then calls `Search("port already in use")` and requires `EADDRINUSE` in the
-result. A passing run means embeddings, server supervision and RRF are working end to end.
+waits for vectors, then calls `Search("port already in use")` and requires the screenshot row id
+in the result. A passing run means embeddings, server supervision and RRF are working end to end.
+Image rows return `[image]`, so the OCR text is never exposed by `Search`.
 
 Screenshot rows embed the image through the pinned mmproj revision. Expect no
 `image embedding unavailable` line; the semantic query above should retrieve a screenshot either
@@ -412,6 +412,10 @@ Backfill:
 ./target/release/clipshot --backfill
 sqlite3 ~/.local/share/clipshot/clip.db 'select count(*) from vectors;'
 ```
+
+Expected: the vector count rises for missing text and image rows; image rows use the managed
+file and fall back to OCR text if it is missing. The command reports how many rows were embedded
+and how many failed instead of stopping at the first bad row.
 
 ## 7. Installation
 

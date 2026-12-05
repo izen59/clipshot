@@ -39,7 +39,7 @@ paused flag.
 | `ShowHistory` | `()` | present the window |
 | `ShowHistoryFor` | `(s)` | present with a query |
 | `OcrRegion` | `()` | OCR a selected region, text-only |
-| `Search` | `(su) -> a(ssd)` | id, text, score |
+| `Search` | `(su) -> a(ssd)` | id, display text (`[image]` for images), score |
 | `Pause` / `Resume` | `()` | stop/start recording |
 | `Pinned` | `(sb)` | pin/unpin |
 | `Forget` | `(s)` | delete row + FTS + vector + manager image copy |
@@ -169,8 +169,8 @@ keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the 
 - `search::fts_query` quotes every token and appends `*`; operators cannot leak through.
 - Empty query → recent items ordered by pinned, then `ts DESC`.
 - FTS → `bm25(items_fts)` ascending.
-- Query embedding → cosine over every stored vector (all scores are collected, then sorted) →
-  RRF with `k = 60` → top `limit`.
+- Query embedding → cosine over every valid stored vector (all scores are collected, then
+  sorted) → RRF with `k = 60` → top `limit`.
 - Screenshot rows embed the image itself through the pinned EmbeddingGemma-2 projector; if the
   projector is missing or incompatible, they fall back to OCR-text vectors.
 - FTS results are shown immediately; semantic results update when the embedder answers.
@@ -187,7 +187,8 @@ second navigation page, so there is no second window and no dialog stacking.
   OCR text. Ctrl+click toggles rows, Shift+click selects a range, and Ctrl+A selects all visible
   rows. A selection bar appears for two or more selected rows.
 - Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
-  `pinned = 1`). The same predicate is applied to hybrid results before rendering.
+  `pinned = 1`). The same predicate is passed into `search::hybrid_filtered` and applied again
+  before rendering.
 - Search shows filtered FTS results immediately and starts a spinner. `request_search` runs the
   hybrid search off the GTK thread and posts `SearchResults`/`SearchFailed` with a generation
   tag, so stale answers are dropped.
@@ -205,11 +206,11 @@ second navigation page, so there is no second window and no dialog stacking.
   manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
-  image files; and can optimize the database, rebuild FTS, reindex missing text/image
+  image files; and can optimize the database, rebuild FTS, reindex missing/malformed text/image
   embeddings and start/restart/stop the embedding child. DB checks and maintenance run on
   `spawn_blocking`; reindex and server actions run on the Tokio runtime and post progress back
   to the GTK thread.
-- Indexing status is not polled. `Item.embedded` is derived from the `vectors` table, and
+- Indexing status is not polled. `Item.embedded` is true only for a valid 256-d vector, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
   starts and finishes; the row status and footer spinner update in place. Every row shows
@@ -246,11 +247,11 @@ CREATE TABLE vectors (
 ```
 
 Triggers keep `items_fts` in sync on insert/delete/text update. Dedupe is by SHA-256: a
-duplicate copy bumps `ts`, `source_app` and repairs a missing/old `path` instead of inserting.
-`Forget` (single or a multi-selection) deletes the rows in one transaction, along with the FTS
-entries, vectors and manager-owned image copies; FTS triggers and `ON DELETE CASCADE` handle the
-children. A Pictures file is never deleted. Batch Copy includes text rows only and never image
-OCR text.
+duplicate copy bumps `ts` and `source_app`, and repairs a missing/old path, OCR text or
+thumbnail instead of inserting another row. `Forget` (single or a multi-selection) deletes the
+rows in one transaction, along with the FTS entries, vectors and manager-owned image copies; FTS
+triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never deleted. Batch
+Copy includes text rows only and never image OCR text.
 
 Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
 used only for search; the manager never displays it. Full images live under
@@ -268,8 +269,8 @@ image at all.
 - `llama-server`: one child for embeddings, ephemeral port chosen by binding `127.0.0.1:0`,
   health-checked, and killed on a graceful exit. A SIGTERM can orphan the child; the next
   embedding request starts a fresh server. There is no automatic idle unload or backoff yet;
-  the Settings page can stop or restart the child manually. VLM would be a second, lazy child
-  later.
+  the Settings page can stop or restart the child manually, and `Quit`/`--backfill` stop it
+  explicitly. VLM would be a second, lazy child later.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
   --show` (and the desktop entry) activates the resident instance through `ShowHistory`. The
   extension watches `org.clipshot.App` and adds the panel button plus hotkeys only while that
@@ -305,11 +306,11 @@ Measured on the target machine, not hard budgets:
 | Screenshot save + clipboard + feedback | local D-Bus and disk; not separately benchmarked |
 | Cold start / popup / idle RSS | not formally benchmarked |
 
-The llama-server child is started lazily on the first embedding request and kept alive.
-Idle/resource tuning is planned; today it does not unload the model after a quiet period.
+The llama-server child is started lazily on the first embedding request and kept alive. The
+Settings page can stop/restart it manually; automatic idle/resource tuning is still planned.
 
 ## Deferred
 
-VLM table→markdown (850M + mmproj), settings/preferences UI, llama-server idle unload,
+VLM table→markdown (850M + mmproj), llama-server idle unload, configurable hotkeys/retention,
 annotation/upload, freeform capture, click-to-pick window, repeat-last-region, delay capture,
 and OCR tiling for very large images.

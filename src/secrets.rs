@@ -59,6 +59,7 @@ pub struct SecretFilter {
     excluded_apps: Vec<String>,
     patterns: Vec<Regex>,
     max_text_bytes: usize,
+    max_image_bytes: usize,
 }
 
 impl SecretFilter {
@@ -79,7 +80,12 @@ impl SecretFilter {
                 .collect(),
             patterns,
             max_text_bytes: config.max_text_bytes,
+            max_image_bytes: config.max_image_bytes,
         })
+    }
+
+    pub fn max_image_bytes(&self) -> usize {
+        self.max_image_bytes
     }
 
     /// Returns the reason an entry must be dropped, or None if it may be stored.
@@ -239,5 +245,15 @@ mod tests {
             filter.should_drop("12345", None),
             Some(DropReason::TooLarge)
         );
+    }
+
+    #[test]
+    fn exposes_configured_image_limit() {
+        let config = Config {
+            max_image_bytes: 1234,
+            ..Config::default()
+        };
+        let filter = SecretFilter::new(&config).unwrap();
+        assert_eq!(filter.max_image_bytes(), 1234);
     }
 }

@@ -268,10 +268,10 @@ for id in $(sqlite3 "$DATA/clipshot/clip.db" 'select id from items where kind="i
         found=1
     fi
 done
-if [ "$found" = 1 ] && echo "$SEARCH" | grep -q EADDRINUSE; then
-    echo "semantic search: PASS (screenshot row found via its indexed OCR text)"
+if [ "$found" = 1 ]; then
+    echo "semantic search: PASS (screenshot row found via its indexed OCR text; OCR text hidden)"
 else
-    fail "semantic search did not return a screenshot row with its OCR text"
+    fail "semantic search did not return the screenshot row"
 fi
 
 echo "--- pause/pin/forget"

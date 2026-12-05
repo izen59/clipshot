@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::search;
 
+const VECTOR_BYTES: i64 = (crate::infer::EMBED_DIM * std::mem::size_of::<f32>()) as i64;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS items (
     id         INTEGER PRIMARY KEY,
@@ -216,11 +218,17 @@ impl Db {
         )?;
 
         if !inserted {
-            // Refreshing a duplicate should repair a stale path (for example an
-            // old Pictures path) but never erase a stored one.
+            // Refreshing a duplicate should repair stale metadata (an old
+            // Pictures path, missing OCR text or a missing thumbnail) but never
+            // erase a stored value.
             conn.execute(
-                "UPDATE items SET ts = ?1, source_app = ?2, path = COALESCE(?3, path) WHERE id = ?4",
-                params![ts, source_app, path, id],
+                "UPDATE items
+                 SET ts = ?1, source_app = COALESCE(?2, source_app),
+                     path = COALESCE(?3, path),
+                     text = COALESCE(?4, text),
+                     thumb = COALESCE(?5, thumb)
+                 WHERE id = ?6",
+                params![ts, source_app, path, text, thumb, id],
             )?;
         }
 
@@ -241,14 +249,18 @@ impl Db {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT id, ts, source_app, kind, text, pinned, thumb, path,
-                    EXISTS(SELECT 1 FROM vectors v WHERE v.item_id = items.id) AS embedded
+                    EXISTS(SELECT 1 FROM vectors v
+                           WHERE v.item_id = items.id AND length(v.vec) = ?4) AS embedded
              FROM items
              WHERE (?1 IS NULL OR kind = ?1)
                AND (?2 = 0 OR pinned = 1)
              ORDER BY pinned DESC, ts DESC
              LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![kind, i64::from(pinned_only), limit], row_to_item)?;
+        let rows = stmt.query_map(
+            params![kind, i64::from(pinned_only), limit, VECTOR_BYTES],
+            row_to_item,
+        )?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
@@ -272,7 +284,8 @@ impl Db {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned, i.thumb, i.path,
-                    EXISTS(SELECT 1 FROM vectors v WHERE v.item_id = i.id) AS embedded
+                    EXISTS(SELECT 1 FROM vectors v
+                           WHERE v.item_id = i.id AND length(v.vec) = ?5) AS embedded
              FROM items_fts
              JOIN items i ON i.id = items_fts.rowid
              WHERE items_fts MATCH ?1
@@ -282,22 +295,11 @@ impl Db {
              LIMIT ?4",
         )?;
         let rows = stmt.query_map(
-            params![query, kind, i64::from(pinned_only), limit],
+            params![query, kind, i64::from(pinned_only), limit, VECTOR_BYTES],
             row_to_item,
         )?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
-    }
-
-    pub fn get_text(&self, id: i64) -> Result<Option<String>> {
-        let conn = self.connection()?;
-        let text = conn
-            .query_row("SELECT text FROM items WHERE id = ?1", params![id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .flatten();
-        Ok(text)
     }
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
@@ -374,6 +376,7 @@ impl Db {
     }
 
     pub fn stats(&self) -> Result<DbStats> {
+        let expected = VECTOR_BYTES;
         let conn = self.connection()?;
         let items = conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))?;
         let text_items = conn.query_row(
@@ -389,12 +392,16 @@ impl Db {
         let pinned = conn.query_row("SELECT COUNT(*) FROM items WHERE pinned = 1", [], |row| {
             row.get(0)
         })?;
-        let vectors = conn.query_row("SELECT COUNT(*) FROM vectors", [], |row| row.get(0))?;
+        let vectors = conn.query_row(
+            "SELECT COUNT(*) FROM vectors WHERE length(vec) = ?1",
+            params![expected],
+            |row| row.get(0),
+        )?;
         let missing_vectors = conn.query_row(
             "SELECT COUNT(*) FROM items i
              LEFT JOIN vectors v ON v.item_id = i.id
-             WHERE v.item_id IS NULL",
-            [],
+             WHERE v.item_id IS NULL OR length(v.vec) != ?1",
+            params![expected],
             |row| row.get(0),
         )?;
 
@@ -428,7 +435,7 @@ impl Db {
     }
 
     pub fn bad_vector_count(&self) -> Result<i64> {
-        let expected = (crate::infer::EMBED_DIM * std::mem::size_of::<f32>()) as i64;
+        let expected = VECTOR_BYTES;
         let conn = self.connection()?;
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM vectors WHERE length(vec) != ?1",
@@ -449,19 +456,21 @@ impl Db {
         Ok(())
     }
 
-    /// Rows without a vector, oldest first. Includes image rows so a reindex
-    /// can recover their visual vectors instead of only the OCR-text fallback.
+    /// Rows without a valid vector (missing or wrong length), oldest first.
+    /// Includes image rows so a reindex can recover their visual vectors
+    /// instead of only the OCR-text fallback.
     pub fn missing_vector_items(&self, limit: u32) -> Result<Vec<ReindexItem>> {
+        let expected = VECTOR_BYTES;
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT i.id, i.kind, i.text, i.path
              FROM items i
              LEFT JOIN vectors v ON v.item_id = i.id
-             WHERE v.item_id IS NULL
+             WHERE v.item_id IS NULL OR length(v.vec) != ?2
              ORDER BY i.ts ASC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
+        let rows = stmt.query_map(params![limit as i64, expected], |row| {
             Ok(ReindexItem {
                 id: row.get(0)?,
                 kind: row.get(1)?,
@@ -491,13 +500,29 @@ impl Db {
     /// normalized, so the dot product is the cosine. Streams rows; never loads
     /// the whole table into memory.
     pub fn vector_search(&self, query: &[f32], limit: u32) -> Result<Vec<(i64, f32)>> {
+        self.vector_search_filtered(query, limit, None, false)
+    }
+
+    pub fn vector_search_filtered(
+        &self,
+        query: &[f32],
+        limit: u32,
+        kind: Option<&str>,
+        pinned_only: bool,
+    ) -> Result<Vec<(i64, f32)>> {
         if query.is_empty() {
             return Ok(Vec::new());
         }
 
         let conn = self.connection()?;
-        let mut stmt = conn.prepare("SELECT item_id, vec FROM vectors")?;
-        let rows = stmt.query_map([], |row| {
+        let mut stmt = conn.prepare(
+            "SELECT v.item_id, v.vec
+             FROM vectors v
+             JOIN items i ON i.id = v.item_id
+             WHERE (?1 IS NULL OR i.kind = ?1)
+               AND (?2 = 0 OR i.pinned = 1)",
+        )?;
+        let rows = stmt.query_map(params![kind, i64::from(pinned_only)], |row| {
             let id: i64 = row.get(0)?;
             let bytes: Vec<u8> = row.get(1)?;
             Ok((id, bytes))
@@ -526,13 +551,17 @@ impl Db {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT id, ts, source_app, kind, text, pinned, thumb, path,
-                    EXISTS(SELECT 1 FROM vectors v WHERE v.item_id = items.id) AS embedded
+                    EXISTS(SELECT 1 FROM vectors v
+                           WHERE v.item_id = items.id AND length(v.vec) = ?2) AS embedded
              FROM items WHERE id = ?1",
         )?;
         let mut items = Vec::with_capacity(ids.len());
 
         for id in ids {
-            if let Some(item) = stmt.query_row(params![id], row_to_item).optional()? {
+            if let Some(item) = stmt
+                .query_row(params![id, VECTOR_BYTES], row_to_item)
+                .optional()?
+            {
                 items.push(item);
             }
         }
@@ -544,8 +573,8 @@ impl Db {
         let conn = self.connection()?;
         Ok(conn
             .query_row(
-                "SELECT 1 FROM vectors WHERE item_id = ?1",
-                params![id],
+                "SELECT 1 FROM vectors WHERE item_id = ?1 AND length(vec) = ?2",
+                params![id, VECTOR_BYTES],
                 |_| Ok(()),
             )
             .optional()?
@@ -558,25 +587,6 @@ impl Db {
             .query_row("SELECT 1 FROM items WHERE id = ?1", params![id], |_| Ok(()))
             .optional()?
             .is_some())
-    }
-
-    pub fn items_without_vectors(&self, limit: u32) -> Result<Vec<(i64, String)>> {
-        let conn = self.connection()?;
-        let mut stmt = conn.prepare(
-            "SELECT i.id, i.text
-             FROM items i
-             LEFT JOIN vectors v ON v.item_id = i.id
-             WHERE v.item_id IS NULL
-               AND i.text IS NOT NULL
-               AND length(i.text) > 0
-             ORDER BY i.ts ASC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
     }
 }
 
@@ -674,7 +684,8 @@ mod tests {
         db.insert_image("stats", Some(b"thumb"), None, None, Some("/tmp/stats.png"))
             .unwrap();
         db.set_pinned(text, true).unwrap();
-        db.set_vector(text, &[0.1, 0.2]).unwrap();
+        let vector = vec![0.1f32; crate::infer::EMBED_DIM];
+        db.set_vector(text, &vector).unwrap();
 
         let stats = db.stats().unwrap();
         assert_eq!(stats.items, 3);
@@ -686,14 +697,32 @@ mod tests {
 
         assert_eq!(db.quick_check().unwrap(), vec!["ok".to_owned()]);
         assert_eq!(db.foreign_key_issue_count().unwrap(), 0);
+        assert_eq!(db.bad_vector_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn malformed_vectors_are_reindex_candidates() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db.insert_text("malformed", None).unwrap();
+        db.set_vector(id, &[1.0, 0.0]).unwrap();
+
+        let stats = db.stats().unwrap();
+        assert_eq!(stats.vectors, 0);
+        assert_eq!(stats.missing_vectors, 1);
         assert_eq!(db.bad_vector_count().unwrap(), 1);
+        assert!(!db.has_vector(id).unwrap());
+
+        let pending = db.missing_vector_items(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, id);
     }
 
     #[test]
     fn missing_vector_items_include_images() {
         let db = Db::open_in_memory().unwrap();
         let (text, _) = db.insert_text("already indexed", None).unwrap();
-        db.set_vector(text, &[1.0, 0.0]).unwrap();
+        let vector = vec![1.0f32; crate::infer::EMBED_DIM];
+        db.set_vector(text, &vector).unwrap();
         let (image, _) = db
             .insert_image(
                 "missing",
@@ -866,15 +895,61 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let (a, _) = db.insert_text("alpha", None).unwrap();
         let (b, _) = db.insert_text("beta", None).unwrap();
-        db.set_vector(a, &[1.0, 0.0]).unwrap();
-        db.set_vector(b, &[0.0, 1.0]).unwrap();
+        let mut a_vec = vec![0.0f32; crate::infer::EMBED_DIM];
+        a_vec[0] = 1.0;
+        let mut b_vec = vec![0.0f32; crate::infer::EMBED_DIM];
+        b_vec[1] = 1.0;
+        db.set_vector(a, &a_vec).unwrap();
+        db.set_vector(b, &b_vec).unwrap();
 
-        let hits = db.vector_search(&[1.0, 0.0], 10).unwrap();
+        let hits = db.vector_search(&a_vec, 10).unwrap();
         assert_eq!(hits[0].0, a);
         assert!((hits[0].1 - 1.0).abs() < 1e-6);
         assert_eq!(db.items_by_ids(&[b, a]).unwrap()[0].id, b);
         assert!(db.has_vector(a).unwrap());
         assert!(!db.has_vector(9999).unwrap());
+    }
+
+    #[test]
+    fn filtered_vector_search_respects_kind_and_pin() {
+        let db = Db::open_in_memory().unwrap();
+        let (text, _) = db.insert_text("alpha", None).unwrap();
+        let (image, _) = db
+            .insert_image(
+                "filtered",
+                Some(b"thumb"),
+                None,
+                None,
+                Some("/tmp/filtered.png"),
+            )
+            .unwrap();
+        db.set_vector(text, &[1.0, 0.0]).unwrap();
+        db.set_vector(image, &[1.0, 0.0]).unwrap();
+        db.set_pinned(image, true).unwrap();
+
+        let images = db
+            .vector_search_filtered(&[1.0, 0.0], 10, Some("image"), false)
+            .unwrap();
+        assert_eq!(
+            images.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![image]
+        );
+
+        let texts = db
+            .vector_search_filtered(&[1.0, 0.0], 10, Some("text"), false)
+            .unwrap();
+        assert_eq!(
+            texts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![text]
+        );
+
+        let pinned = db
+            .vector_search_filtered(&[1.0, 0.0], 10, None, true)
+            .unwrap();
+        assert_eq!(
+            pinned.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![image]
+        );
     }
 
     #[test]
@@ -885,23 +960,17 @@ mod tests {
         assert!(!db.recent(10).unwrap()[0].embedded);
         assert!(db.item_exists(id).unwrap());
 
-        db.set_vector(id, &[1.0, 0.0]).unwrap();
+        db.set_vector(id, &vec![1.0f32; crate::infer::EMBED_DIM])
+            .unwrap();
         assert!(db.recent(10).unwrap()[0].embedded);
         assert!(db.items_by_ids(&[id]).unwrap()[0].embedded);
 
+        db.set_vector(id, &[1.0, 0.0]).unwrap();
+        assert!(!db.recent(10).unwrap()[0].embedded);
+        assert!(!db.items_by_ids(&[id]).unwrap()[0].embedded);
+
         db.forget(id).unwrap();
         assert!(!db.item_exists(id).unwrap());
-    }
-
-    #[test]
-    fn backfill_candidates_skip_embedded_items() {
-        let db = Db::open_in_memory().unwrap();
-        let (a, _) = db.insert_text("alpha", None).unwrap();
-        let (b, _) = db.insert_text("beta", None).unwrap();
-        db.set_vector(a, &[1.0, 0.0]).unwrap();
-        let pending = db.items_without_vectors(10).unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].0, b);
     }
 
     #[test]
@@ -966,14 +1035,20 @@ mod tests {
             .insert_image("abc", Some(b"thumb"), None, None, Some("/old.png"))
             .unwrap();
         let (again, new) = db
-            .insert_image("abc", Some(b"thumb"), None, None, Some("/new.png"))
+            .insert_image(
+                "abc",
+                Some(b"thumb2"),
+                Some("recovered OCR"),
+                None,
+                Some("/new.png"),
+            )
             .unwrap();
         assert_eq!(again, id);
         assert!(!new);
-        assert_eq!(
-            db.items_by_ids(&[id]).unwrap()[0].path.as_deref(),
-            Some("/new.png")
-        );
+        let item = &db.items_by_ids(&[id]).unwrap()[0];
+        assert_eq!(item.path.as_deref(), Some("/new.png"));
+        assert_eq!(item.text.as_deref(), Some("recovered OCR"));
+        assert_eq!(item.thumb.as_deref(), Some(b"thumb2".as_slice()));
         assert_eq!(db.forget(id).unwrap().as_deref(), Some("/new.png"));
         assert!(db.items_by_ids(&[id]).unwrap().is_empty());
     }

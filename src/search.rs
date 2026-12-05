@@ -45,20 +45,32 @@ pub async fn hybrid(
     query: &str,
     limit: u32,
 ) -> anyhow::Result<Vec<(Item, f64)>> {
+    hybrid_filtered(db, infer, query, limit, None, false).await
+}
+
+/// Hybrid search with the same kind/pinned predicate used by the list.
+pub async fn hybrid_filtered(
+    db: &Db,
+    infer: &Infer,
+    query: &str,
+    limit: u32,
+    kind: Option<&str>,
+    pinned_only: bool,
+) -> anyhow::Result<Vec<(Item, f64)>> {
     if query.trim().is_empty() {
         return Ok(db
-            .recent(limit)?
+            .recent_filtered(limit, kind, pinned_only)?
             .into_iter()
             .map(|item| (item, 0.0))
             .collect());
     }
 
-    let fts_items = db.search_fts(query, 50)?;
+    let fts_items = db.search_fts_filtered(query, 50, kind, pinned_only)?;
     let fts_ids: Vec<i64> = fts_items.iter().map(|item| item.id).collect();
 
     let vector_ids: Vec<i64> = match infer.embed_query(query).await {
         Ok(vector) => db
-            .vector_search(&vector, 50)?
+            .vector_search_filtered(&vector, 50, kind, pinned_only)?
             .into_iter()
             .map(|(id, _)| id)
             .collect(),

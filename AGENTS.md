@@ -55,7 +55,7 @@ Operational contract for anyone (human or agent) changing clipshot.
 ```
 src/lib.rs        core library (no GTK, testable without dev packages)
 src/main.rs       binary: CLI (`--hidden`, `--show`, `--doctor`, `--backfill`), zbus setup
-src/ui.rs         the single GTK window, filters, previews and embedding status
+src/ui.rs         the single GTK window, filters, previews, settings and embedding status
 src/dbus.rs       org.clipshot.App interface + UiCommand
 src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
 src/search.rs     FTS query sanitising + reciprocal-rank fusion
@@ -121,6 +121,7 @@ required for the real session to load changed extension code.
 | S3 | screenshot/OCR tools, clipboard image ingestion, managed image store, PP-OCRv6 | implemented; nested harness passes; real-session region/OCR/retry confirmed |
 | S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
 | S5 | deferred VLM/table action | out of v1 |
+| v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
@@ -146,7 +147,9 @@ App: `org.clipshot.App` at `/org/clipshot/App`.
 Implemented: `Capture`/`CaptureWindow`/`CaptureScreen`/`CaptureMonitor` (screenshots),
 `OcrRegion` (OCR only),
 `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
-`NotifyClipboardChanged`, property `Paused`. Search returns `a(ssd)` (id, text, score).
+`NotifyClipboardChanged`, property `Paused`. Search returns `a(ssd)` (id, display text, score);
+image rows return `[image]`, never OCR text. Use `Item::display_text()` for any outward text;
+never send `Item.text` directly for image rows.
 
 Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
@@ -203,8 +206,9 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
 - The owner approved clearing GNOME's `show-screenshot-ui` (`Print`), `screenshot`
   (`Shift+Print`) and `screenshot-window` (`Alt+Print`) bindings so clipshot can use them. If a
   GNOME update restores them, re-run the `gsettings` commands in `docs/PLATFORM.md`.
-- SIGTERM does not run Rust destructors, so a llama-server child can be orphaned. The nested
-  harness reaps it with `pkill -P`; check `pgrep -af llama-server` after killing the app.
+- SIGTERM does not run Rust destructors, so a llama-server child can be orphaned. Graceful
+  `Quit` and `--backfill` stop the child explicitly; the nested harness reaps it with `pkill -P`.
+  Check `pgrep -af llama-server` after killing the app manually.
 - The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
   manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
   their self-write suppression.
@@ -244,9 +248,9 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   per press; do not remove it. Batch Forget must use `Db::forget_many` in one transaction, never
   a loop of single deletes, and batch Copy must include text rows only (never image OCR).
 - Settings maintenance must stay off the GTK thread: use `spawn_blocking` for SQLite checks and
-  VACUUM, and the Tokio runtime for reindex/server actions. Reindex targets rows without vectors,
-  embeds the managed image first and falls back to OCR text, and must not retry the same failed
-  row forever in one run.
+  VACUUM, and the Tokio runtime for reindex/server actions. Reindex targets rows without a valid
+  vector (missing or wrong length), embeds the managed image first and falls back to OCR text,
+  and must not retry the same failed row forever in one run.
 - Global keybindings must include `Shell.ActionMode.POPUP`. GNOME sets the action mode to
   `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
   open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until

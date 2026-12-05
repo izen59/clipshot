@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: core functionality complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance and embedding-server controls, empty states and per-item embedding status. The nested harness verifies the flow; the real-session screenshot, OCR, retry, manager UI, settings and icon checks have been exercised. Remaining: a formal four-app paste matrix and llama-server idle/resource tuning. The VLM table action is post-v1.
+> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance and embedding-server controls, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. Work after v1: a formal four-app paste matrix, llama-server idle/resource tuning, and the VLM table action.
 
 ## Why both a Rust app and an extension?
 
@@ -140,7 +140,7 @@ clipshot --doctor
 
 | Action | Default shortcut |
 |---|---|
-| Clipboard history | `Super+Shift+V` |
+| Clipboard manager | `Super+Shift+V` |
 | Screenshot region | `Print` |
 | Screenshot active window | `Shift+Print` |
 | Screenshot active monitor | `Alt+Print` |
@@ -207,15 +207,15 @@ matches appear first, then the hybrid embedding ranking updates the list when it
 - **Pause:** the header pause button stops recording and shows a banner with Resume.
 - **Settings:** the main menu opens an in-window Settings page (Ctrl+,). It shows database item,
   vector, storage and image-file counts; checks SQLite integrity, foreign keys, vector sizes and
-  missing image files; runs `VACUUM`/optimize, rebuilds the FTS index, and reindexes missing
-  text and image embeddings with progress. It also shows the llama-server binary, embedder and
-  projector, reports whether the embedding server is running, healthy, on GPU or CPU, and can
-  start/restart or stop it.
+  missing image files; runs `VACUUM`/optimize, rebuilds the FTS index, and reindexes missing or
+  malformed text and image embeddings with progress. It also shows the llama-server binary,
+  embedder and projector, reports whether the embedding server is running, healthy, on GPU or
+  CPU, and can start/restart or stop it.
 - **Empty states:** the window explains an empty history, an empty filter or a search with no
   matches, with Clear Search or Show All Items actions.
 - **Indexing status:** every row shows a permanent small status after the source and time:
   `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` with a spinner. The status comes from
-  the `vectors` table and the live embedding task — there is no polling or fake progress. The
+  a valid vector and the live embedding task — there is no polling or fake progress. The
   footer spinner still indicates search or indexing activity.
 - **Feedback:** pin, copy, forget (including batch actions) and pause show a short toast.
 

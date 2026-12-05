@@ -28,6 +28,8 @@ the user's own processes, but:
 - **Excluded app:** WM_CLASS contains one of the configured app names (default: keepassxc,
   1password, bitwarden, seahorse), case-insensitive.
 - **Size:** text longer than `max_text_bytes` (default 1 MB) is dropped.
+- **Image size:** clipboard images larger than `max_image_bytes` (default 32 MiB) are dropped
+  before decoding or copying.
 - **Patterns:** compiled regexes from config (API keys, PEM blocks, JWTs, generic
   secret/password assignments).
 - **Card numbers:** 13–19 digit runs validated with Luhn.
@@ -111,8 +113,9 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 
 - Both services are on the session bus, same user. There is no authentication because the bus
   is already per-user.
-- `Search` returns stored text. Any same-user process could read the history; this is inherent
-  to a user-level clipboard manager.
+- `Search` returns stored text for text rows and `[image]` for image rows. Any same-user process
+  could read text history; this is inherent to a user-level clipboard manager. Hidden image OCR
+  text is never returned by `Search`.
 - The desktop entry runs `clipshot --show`, which only calls `ShowHistory` on the resident app;
   it has no access to clipboard contents, capture, or storage beyond that method.
 - The extension is trusted code running in gnome-shell. Do not let the app send arbitrary

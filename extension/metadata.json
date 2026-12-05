@@ -1,9 +1,9 @@
 {
   "uuid": "clipshot@izen.local",
   "name": "clipshot",
-  "description": "Clipboard history, OCR capture and search for clipshot.",
+  "description": "Clipboard history, OCR capture and semantic search for GNOME.",
   "shell-version": ["50"],
   "settings-schema": "org.clipshot.extensions.clipshot",
   "version": 1,
-  "version-name": "0.1.0"
+  "version-name": "1.0.0"
 }
