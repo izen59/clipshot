@@ -2173,7 +2173,8 @@ impl Ui {
             }
 
             let subtitle = if recording.as_deref() == Some(name.as_str()) {
-                "Press a shortcut… Escape cancels, Backspace clears".to_owned()
+                "Press a shortcut… Escape cancels · Backspace clears · modifier-only keys are reserved"
+                    .to_owned()
             } else {
                 hotkey_status(name, &accelerators, &bindings, &system)
             };

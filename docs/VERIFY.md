@@ -233,7 +233,8 @@ described in ADR-004. Do not paper over it with delays.
    and conflicts appear in each row's subtitle.
 2. Click the pencil on a row and press a new combination. The row updates immediately; press the
    new combination while another window is focused to confirm it works. Escape cancels a
-   recording and Backspace clears the binding.
+   recording and Backspace clears the binding. Modifier-only keys such as Super are rejected;
+   use Super plus another key.
 3. Try a duplicate (the same key on two rows) and a key used by GNOME (e.g. another Shell/WM
    action). Both must show a warning but must not crash or silently alter the system binding.
 4. Click the reset arrow on a row: it returns to the clipshot default. Confirm the change is

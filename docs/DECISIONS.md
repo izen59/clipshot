@@ -378,7 +378,8 @@ them through the extension's own `Gio.Settings`; changes apply live. The app com
 accelerators with the other clipshot hotkeys and with GNOME Shell, WM and media-key schemas and
 shows warnings. The editor offers per-row reset and a **Restore GNOME screenshot shortcuts** action
 that resets the three GNOME screenshot keys and clears conflicting clipshot screenshot hotkeys.
-`0`/Backspace clears a clipshot binding.
+`0`/Backspace clears a clipshot binding. Modifier-only keys are rejected (Super alone is GNOME's
+overview key), and the editor requires Ctrl/Alt/Super or a function/Print key for a new binding.
 
 **Consequences:** There is one source of truth for hotkeys and no duplicate schema installation.
 The manager can warn about known system conflicts without pretending to detect every third-party

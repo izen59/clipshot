@@ -217,7 +217,8 @@ matches appear first, then the hybrid embedding ranking updates the list when it
   (Escape cancels, Backspace clears), the reset button to restore the clipshot default, or
   **Restore GNOME screenshot shortcuts** to reset GNOME's Print bindings and clear conflicting
   clipshot screenshot hotkeys. Duplicate clipshot bindings and conflicts with GNOME Shell,
-  window-manager and media-key shortcuts are warned; other apps cannot be detected.
+  window-manager and media-key shortcuts are warned; other apps cannot be detected. Modifier-only
+  keys (notably Super, GNOME's overview key) cannot be assigned.
 - **Empty states:** the window explains an empty history, an empty filter or a search with no
   matches, with Clear Search or Show All Items actions.
 - **Indexing status:** every row shows a permanent small status after the source and time:

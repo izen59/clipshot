@@ -260,8 +260,10 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   on `org.clipshot.Shell`, not a second schema copy in the app. `PauseHotkeys(true)` must wrap a
   recording session or Print/history presses will fire instead of being captured. Conflict
   scanning covers GNOME Shell, WM and media-key schemas only; arbitrary third-party shortcuts
-  are not detectable. **Restore GNOME screenshot shortcuts** resets the three system bindings
-  and clears clipshot's conflicting screenshot hotkeys.
+  are not detectable. Modifier-only keys (Super alone is the overview key) are rejected by the
+  recorder because they are not usable global accelerators. **Restore GNOME screenshot
+  shortcuts** resets the three system bindings and clears clipshot's conflicting screenshot
+  hotkeys.
 - Global keybindings must include `Shell.ActionMode.POPUP`. GNOME sets the action mode to
   `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
   open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until
