@@ -28,7 +28,9 @@ kept separate from the embedding projector: `--vlm` writes only under `vlm/` and
 Both text weights and projector are Unsloth. Unsloth’s projector is `gemma4v`, projection_dim
 512, and works with the Unsloth text Q8. The current official ggml-org `main` projector is a
 mis-uploaded `qwen3vl_merger` with projection_dim 1024 and must not be used. The old official
-revision `bfcd298762` also works, but Unsloth is the consistent source.
+revision `bfcd298762` also works, but Unsloth is the consistent source. EmbeddingGemma-2 is
+multilingual (100+ languages, with uneven quality); its fixed task prefixes are English
+instructions, not a restriction on the content language.
 
 On first server start the app flips `clip.has_audio_encoder` to false in place
 (`src/mmproj.rs`), so llama.cpp does not load the unused 328 MB audio encoder. The file keeps

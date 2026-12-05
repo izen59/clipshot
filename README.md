@@ -111,6 +111,10 @@ and clears clipshot's conflicting screenshot keys.
 
 - **Search** runs full-text and semantic matching over text and image contents. Image rows show a
   truncated OCR preview when text was recognized, or `[image]` when it was not.
+- **Language:** semantic search uses EmbeddingGemma-2, which supports 100+ languages, though
+  quality varies by language. The fixed English task prefixes are instructions, not a restriction
+  on the content language. FTS is Unicode-aware but does not stem or segment languages specially.
+  OCR quality depends on PP-OCRv6's script coverage; generated search descriptions are in English.
 - **Filters** switch between All, Text, Images and Pinned.
 - **Keyboard:** Up/Down move, Enter pastes text or opens an image preview, Ctrl+P pins, Ctrl+F
   focuses search, Ctrl+A selects all, Ctrl+, opens Settings, and Delete forgets the selection.

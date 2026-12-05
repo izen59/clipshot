@@ -433,7 +433,9 @@ as an opt-in, off-by-default feature:
   and the item FTS triggers are unchanged.
 - A background worker describes images that lack a caption. The default `sparse` mode only
   targets images whose OCR text is missing or under 80 characters; **Describe every image** is a
-  per-user opt-in.
+  per-user opt-in. The caption prompt explicitly asks for English, while EmbeddingGemma-2 text
+  embeddings are multilingual, so caption vectors can still match non-English queries
+  semantically.
 - Search fuses caption FTS and caption vectors at weight `0.5` alongside OCR FTS and item
   vectors at `1.0`. Disabling or clearing descriptions restores exactly the old two-list fusion.
 - Captions are not displayed on rows or returned by Search. A `Described` badge marks image rows,

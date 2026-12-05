@@ -190,6 +190,12 @@ keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the 
   (`bm25(captions_fts)`) and caption vectors (text embeddings of the generated phrase). Both
   use weight `0.5`; OCR FTS and item vectors keep weight `1.0`. With descriptions disabled or
   cleared the result is exactly the original two-list fusion.
+- Text embeddings are multilingual: EmbeddingGemma-2 supports 100+ languages, with uneven
+  quality by language. The fixed `title: ...` / `task: search result | query: ...` prefixes are
+  English instructions and do not restrict the content language. FTS5 uses `unicode61`, which is
+  language-agnostic but does not stem or segment scripts specially. Caption prompts explicitly
+  ask for English, so caption keyword matches favor English while semantic matching can still
+  cross languages.
 - Screenshot rows embed the image itself through the pinned EmbeddingGemma-2 projector; if the
   projector is missing or incompatible, they fall back to OCR-text vectors. Captions never
   replace OCR text or these vectors.

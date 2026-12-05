@@ -318,7 +318,9 @@ paragraph breaks.
 
 Image actions use the same child. Search descriptions are opt-in (`vlm_captions`, default false)
 and default to `sparse` coverage (`vlm_caption_all`, default false): only images with OCR text
-missing or under 80 characters are described. Captions live in `captions`, `captions_fts` and
+missing or under 80 characters are described. The caption prompt requests English; the text
+embedding model is multilingual, so caption vectors can still match non-English queries
+semantically. Captions live in `captions`, `captions_fts` and
 `caption_vectors`; search adds them at RRF weight 0.5. The VLM idle timeout is
 `vlm_idle_minutes` (default 3) and is independent of the embedding child.
 
