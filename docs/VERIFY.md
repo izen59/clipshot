@@ -188,6 +188,8 @@ Capture checks:
 
 1. Screenshot region: `Print`, drag around a paragraph.
    - the selection overlay appears;
+   - the system screenshot sound plays;
+   - a small preview of the captured image appears bottom-right and fades after ~2.5 s;
    - the clipboard contains `image/png` (paste the image into a document);
    - a PNG appears in `~/Pictures/clipshot`;
    - only after the clipboard notification, a new image item appears with a thumbnail and a

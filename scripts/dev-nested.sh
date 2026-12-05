@@ -125,6 +125,55 @@ saved="$(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' 2>/dev/null | w
 echo "$saved file(s)"
 [ "$saved" -ge 2 ] || fail "expected two saved screenshot files"
 
+echo "--- screenshot feedback preview"
+python3 - "$TMP/feedback-blue.png" "$TMP/feedback-screen.png" <<'PY'
+import sys, time
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib
+
+EXT_BUS = "org.clipshot.Shell"
+EXT_PATH = "/org/clipshot/Shell"
+EXT_IFACE = "org.clipshot.Shell"
+
+# A distinctive solid-blue image; the preview should paint it bottom-right.
+pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 120, 80)
+pixbuf.fill(0x0000FFFF)
+pixbuf.savev(sys.argv[1], "png", [], [])
+data = open(sys.argv[1], "rb").read()
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+bus.call_sync(
+    EXT_BUS, EXT_PATH, EXT_IFACE, "ScreenshotFeedback",
+    GLib.Variant("(ay)", (data,)), None, Gio.DBusCallFlags.NONE, 5000, None)
+time.sleep(0.6)
+
+result = bus.call_sync(
+    EXT_BUS, EXT_PATH, EXT_IFACE, "CaptureScreen", None,
+    GLib.VariantType.new("(ay)"), Gio.DBusCallFlags.NONE, 20000, None)
+png = bytes(result.unpack()[0])
+open(sys.argv[2], "wb").write(png)
+
+shot = GdkPixbuf.Pixbuf.new_from_file(sys.argv[2])
+w, h = shot.get_width(), shot.get_height()
+channels = shot.get_n_channels()
+stride = shot.get_rowstride()
+pixels = shot.get_pixels()
+found = False
+for y in range(h):
+    for x in range(w):
+        offset = y * stride + x * channels
+        r, g, b = pixels[offset], pixels[offset + 1], pixels[offset + 2]
+        if b > 200 and r < 60 and g < 60:
+            found = True
+            break
+    if found:
+        break
+print("preview pixels:", "PASS" if found else "MISSING")
+sys.exit(0 if found else 1)
+PY
+[ $? -eq 0 ] || fail "screenshot preview was not visible on screen"
+
 echo "--- copied generic JPEG (no Pictures file)"
 python3 - "$TMP/generic.jpg" <<'PY'
 import sys

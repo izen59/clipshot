@@ -195,6 +195,10 @@ impl AppHandle {
             }
         };
 
+        if let Err(error) = self.show_screenshot_feedback(&bytes).await {
+            eprintln!("clipshot: screenshot feedback failed: {error}");
+        }
+
         eprintln!(
             "clipshot: screenshot {copied} ({saved_text}, mode={}, size={width}x{height}, bytes={})",
             mode.as_str(),
@@ -425,6 +429,20 @@ impl AppHandle {
         )
         .await?;
         let _: () = proxy.call("SetClipboardImage", &(png.to_vec(),)).await?;
+        Ok(())
+    }
+
+    /// Ask the extension to play the shutter sound and show a short preview.
+    async fn show_screenshot_feedback(&self, png: &[u8]) -> anyhow::Result<()> {
+        let connection = zbus::Connection::session().await?;
+        let proxy = zbus::Proxy::new(
+            &connection,
+            crate::EXT_SERVICE,
+            crate::EXT_PATH,
+            crate::EXT_IFACE,
+        )
+        .await?;
+        let _: () = proxy.call("ScreenshotFeedback", &(png.to_vec(),)).await?;
         Ok(())
     }
 

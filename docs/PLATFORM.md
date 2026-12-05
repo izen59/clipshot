@@ -244,6 +244,19 @@ The patched file hash is `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a30924
 (original `90e7b023…`). `scripts/fetch-models.sh` accepts either, so it does not re-download a
 patched model. There is no video encoder in the model; video frames are images.
 
+## Screenshot feedback
+
+After the app saves and copies a screenshot it calls `ScreenshotFeedback(png: ay)` on the
+extension. The extension:
+
+- plays `Meta.SoundPlayer.play_from_theme('screen-capture', ...)`;
+- decodes the PNG with GdkPixbuf and paints it with `St.ImageContent` in a rounded `St.BoxLayout`
+  at the bottom-right of the primary monitor (max 360x240);
+- fades in for 140 ms, holds for 2.4 s, fades out for 320 ms, then destroys the actor.
+
+No file is written for the preview; the bytes come over D-Bus. Only the latest preview is kept.
+Headless sessions may have no audio device, so the sound call fails soft.
+
 ## Screenshot tool vs clipboard manager
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`) and copy

@@ -60,6 +60,7 @@ works against the DB (FTS only until S4).
 | `GetClipboardData` | `(s) -> ay` | raw bytes for one MIME type |
 | `SetClipboardText` | `(s)` | set text via the shell's clipboard |
 | `SetClipboardImage` | `(ay)` | set image/png via the shell's clipboard |
+| `ScreenshotFeedback` | `(ay)` | play the shutter sound and show the temporary preview |
 | `Paste` | `(s)` | set text, restore target focus, inject paste |
 
 The app **pulls** data; the extension never pushes blobs unasked. This mirrors the mature
@@ -121,8 +122,9 @@ subscribe to `org.freedesktop.portal.Request.Response` before calling, use a uni
 
 Screenshot tool (region/window/screen/monitor):
 capture PNG → save it to `$XDG_PICTURES_DIR/clipshot` (`0600`) → copy `image/png` through
-`SetClipboardImage`. **No database, OCR or embedding work happens here.** The extension must
-not suppress `owner-changed` for this copy.
+`SetClipboardImage` → `ScreenshotFeedback(bytes)` plays the `screen-capture` sound and shows a
+small preview at the bottom-right for ~2.4 s. **No database, OCR or embedding work happens
+here.** The extension must not suppress `owner-changed` for this copy.
 
 Clipboard manager:
 `owner-changed` → `NotifyClipboardChanged` → `GetClipboardFormats`/`GetClipboardData` → text or

@@ -1,4 +1,6 @@
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -49,6 +51,9 @@ const INTERFACE_XML = `<node>
       <arg type="s" direction="in" name="text"/>
     </method>
     <method name="SetClipboardImage">
+      <arg type="ay" direction="in" name="data"/>
+    </method>
+    <method name="ScreenshotFeedback">
       <arg type="ay" direction="in" name="data"/>
     </method>
     <method name="RememberFocus"/>
@@ -216,6 +221,8 @@ class ClipboardService {
     this._targetWindow = null;
     this._ignoreUntil = 0;
     this._virtualKeyboard = null;
+    this._previewActor = null;
+    this._previewTimeout = 0;
   }
 
   enable() {
@@ -274,10 +281,132 @@ class ClipboardService {
     this._dbusConnection = null;
     this._targetWindow = null;
     this._virtualKeyboard = null;
+    this._clearPreview();
   }
 
   rememberFocus() {
     this._targetWindow = global.display.focus_window;
+  }
+
+  _playScreenshotSound() {
+    try {
+      global.display
+        .get_sound_player()
+        .play_from_theme('screen-capture', _('Screenshot taken'), null);
+    } catch (error) {
+      console.debug(`clipshot: screenshot sound failed: ${error}`);
+    }
+  }
+
+  _clearPreview() {
+    if (this._previewTimeout) {
+      GLib.source_remove(this._previewTimeout);
+      this._previewTimeout = 0;
+    }
+    this._previewActor?.destroy();
+    this._previewActor = null;
+  }
+
+  _showScreenshotFeedback(data) {
+    this._playScreenshotSound();
+    this._clearPreview();
+
+    let pixbuf;
+    try {
+      const stream = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(data));
+      pixbuf = GdkPixbuf.Pixbuf.new_from_stream(stream, null);
+    } catch (error) {
+      console.error(`clipshot: preview decode failed: ${error}`);
+      return;
+    }
+
+    const maxWidth = 360;
+    const maxHeight = 240;
+    const scale = Math.min(
+      1,
+      maxWidth / pixbuf.get_width(),
+      maxHeight / pixbuf.get_height()
+    );
+    if (scale < 1) {
+      pixbuf = pixbuf.scale_simple(
+        Math.max(1, Math.round(pixbuf.get_width() * scale)),
+        Math.max(1, Math.round(pixbuf.get_height() * scale)),
+        GdkPixbuf.InterpType.BILINEAR
+      );
+    }
+
+    let content;
+    try {
+      content = new St.ImageContent({
+        preferredWidth: pixbuf.get_width(),
+        preferredHeight: pixbuf.get_height(),
+      });
+      const coglContext = global.stage.context.get_backend().get_cogl_context();
+      if (!coglContext)
+        throw new Error('no Cogl context');
+      const pixelFormat = pixbuf.get_has_alpha()
+        ? Cogl.PixelFormat.RGBA_8888
+        : Cogl.PixelFormat.RGB_888;
+      content.set_bytes(
+        coglContext,
+        pixbuf.read_pixel_bytes(),
+        pixelFormat,
+        pixbuf.get_width(),
+        pixbuf.get_height(),
+        pixbuf.get_rowstride()
+      );
+    } catch (error) {
+      console.error(`clipshot: preview texture failed: ${error}`);
+      return;
+    }
+
+    const image = new St.Widget({
+      content,
+      width: pixbuf.get_width(),
+      height: pixbuf.get_height(),
+      contentGravity: Clutter.ContentGravity.RESIZE_ASPECT,
+    });
+    const box = new St.BoxLayout({
+      style_class: 'clipshot-screenshot-preview',
+      reactive: false,
+      x_expand: false,
+      y_expand: false,
+    });
+    box.add_child(image);
+
+    const monitor = Main.layoutManager.primaryMonitor;
+    if (!monitor) {
+      return;
+    }
+
+    const padding = 14;
+    const margin = 24;
+    const x = monitor.x + monitor.width - pixbuf.get_width() - padding - margin;
+    const y = monitor.y + monitor.height - pixbuf.get_height() - padding - margin;
+    Main.uiGroup.add_child(box);
+    box.set_position(Math.max(monitor.x + 8, x), Math.max(monitor.y + 8, y));
+    this._previewActor = box;
+    box.opacity = 0;
+    box.ease({
+      opacity: 255,
+      duration: 140,
+      mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+    });
+
+    this._previewTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2400, () => {
+      this._previewTimeout = 0;
+      box.ease({
+        opacity: 0,
+        duration: 320,
+        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        onComplete: () => {
+          if (this._previewActor === box)
+            this._previewActor = null;
+          box.destroy();
+        },
+      });
+      return GLib.SOURCE_REMOVE;
+    });
   }
 
   _onOwnerChanged(selectionType) {
@@ -375,6 +504,13 @@ class ClipboardService {
         'image/png',
         new GLib.Bytes(bytes)
       );
+      invocation.return_value(null);
+      return;
+    }
+
+    if (methodName === 'ScreenshotFeedback') {
+      const [data] = parameters.deepUnpack();
+      this._showScreenshotFeedback(Uint8Array.from(data));
       invocation.return_value(null);
       return;
     }
