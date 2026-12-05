@@ -11,8 +11,8 @@
 }
 
 #panel .panel-button.clipshot-panel-button {
-  -natural-hpadding: 6px;
-  -minimum-hpadding: 6px;
+  -natural-hpadding: 10px;
+  -minimum-hpadding: 10px;
 }
 
 .clipshot-dim {
