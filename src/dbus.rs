@@ -11,7 +11,7 @@ use crate::db::{Db, Item, ReindexItem};
 use crate::infer::Infer;
 use crate::paths::Paths;
 use crate::secrets::SecretFilter;
-use crate::settings::{HealthReport, SettingsSnapshot};
+use crate::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
 
 /// Retention for manager-owned clipboard images: age out unpinned rows.
 const MAX_IMAGE_ITEMS: usize = 500;
@@ -46,6 +46,7 @@ pub enum UiCommand {
 pub enum SettingsEvent {
     Snapshot(SettingsSnapshot),
     Health(HealthReport),
+    Hotkeys(Vec<HotkeyBinding>),
     ReindexProgress {
         done: usize,
         total: usize,
@@ -280,6 +281,87 @@ impl AppHandle {
         crate::secrets::save_config(&self.paths.config_path, &config)?;
         self.infer.set_idle_minutes(minutes);
         Ok(())
+    }
+
+    pub fn request_hotkeys(&self) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let result: anyhow::Result<Vec<HotkeyBinding>> = async {
+                let connection = zbus::Connection::session().await?;
+                let proxy = zbus::Proxy::new(
+                    &connection,
+                    crate::EXT_SERVICE,
+                    crate::EXT_PATH,
+                    crate::EXT_IFACE,
+                )
+                .await?;
+                let bindings: Vec<(String, Vec<String>)> = proxy.call("GetHotkeys", &()).await?;
+                Ok(bindings
+                    .into_iter()
+                    .map(|(name, accelerators)| HotkeyBinding { name, accelerators })
+                    .collect())
+            }
+            .await;
+
+            match result {
+                Ok(bindings) => handle.send_settings(SettingsEvent::Hotkeys(bindings)),
+                Err(error) => handle.send_settings(SettingsEvent::Message {
+                    text: format!("Could not read clipshot hotkeys: {error}"),
+                    error: true,
+                }),
+            }
+        });
+    }
+
+    pub fn set_hotkey(&self, name: String, accelerators: Vec<String>) {
+        self.set_hotkeys(vec![(name, accelerators)]);
+    }
+
+    pub fn set_hotkeys(&self, bindings: Vec<(String, Vec<String>)>) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let mut error = None;
+            for (name, accelerators) in bindings {
+                if let Err(cause) = extension_call("SetHotkey", &(name, accelerators)).await {
+                    eprintln!("clipshot: set hotkey failed: {cause}");
+                    error = Some(cause);
+                    break;
+                }
+            }
+            // A recording session always re-enables the global bindings; this
+            // is harmless for scripted updates too.
+            let _ = extension_call("PauseHotkeys", &(false,)).await;
+            if let Some(error) = error {
+                handle.send_settings(SettingsEvent::Message {
+                    text: format!("Could not set hotkey: {error}"),
+                    error: true,
+                });
+            }
+            handle.request_hotkeys();
+        });
+    }
+
+    pub fn reset_hotkey(&self, name: String) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let result = extension_call("ResetHotkey", &(name,)).await;
+            let _ = extension_call("PauseHotkeys", &(false,)).await;
+            if let Err(error) = result {
+                handle.send_settings(SettingsEvent::Message {
+                    text: format!("Could not reset hotkey: {error}"),
+                    error: true,
+                });
+            }
+            handle.request_hotkeys();
+        });
+    }
+
+    pub fn pause_hotkeys(&self, paused: bool) {
+        self.runtime.spawn(async move {
+            if let Err(error) = extension_call("PauseHotkeys", &(paused,)).await {
+                eprintln!("clipshot: could not pause hotkeys: {error}");
+            }
+        });
     }
 
     pub fn check_database(&self) {
@@ -966,6 +1048,23 @@ async fn embed_reindex_item(infer: &Infer, item: &ReindexItem) -> anyhow::Result
         .as_deref()
         .context("item has no text or readable image file")?;
     infer.embed_document(text).await
+}
+
+/// Call a method on the extension service with a fresh short-lived proxy.
+async fn extension_call<B>(method: &str, body: &B) -> anyhow::Result<()>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let connection = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(
+        &connection,
+        crate::EXT_SERVICE,
+        crate::EXT_PATH,
+        crate::EXT_IFACE,
+    )
+    .await?;
+    let _: () = proxy.call(method, body).await?;
+    Ok(())
 }
 
 /// Resolve an embedding task without leaving a stale "indexing" entry when the

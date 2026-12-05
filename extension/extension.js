@@ -74,6 +74,19 @@ const INTERFACE_XML = `<node>
     <method name="Debug">
       <arg type="s" direction="out" name="info"/>
     </method>
+    <method name="GetHotkeys">
+      <arg type="a(sas)" direction="out" name="bindings"/>
+    </method>
+    <method name="SetHotkey">
+      <arg type="s" direction="in" name="name"/>
+      <arg type="as" direction="in" name="accelerators"/>
+    </method>
+    <method name="ResetHotkey">
+      <arg type="s" direction="in" name="name"/>
+    </method>
+    <method name="PauseHotkeys">
+      <arg type="b" direction="in" name="paused"/>
+    </method>
   </interface>
 </node>`;
 
@@ -554,6 +567,42 @@ class ClipboardService {
     }
 
     if (methodName === 'Ping') {
+      invocation.return_value(null);
+      return;
+    }
+
+    if (methodName === 'GetHotkeys') {
+      const bindings = KEYBINDINGS.map(name => [
+        name,
+        this._settings.get_strv(name),
+      ]);
+      invocation.return_value(new GLib.Variant('(a(sas))', [bindings]));
+      return;
+    }
+
+    if (methodName === 'SetHotkey') {
+      const [name, accelerators] = parameters.deepUnpack();
+      if (KEYBINDINGS.includes(name))
+        this._settings.set_strv(name, accelerators);
+      invocation.return_value(null);
+      return;
+    }
+
+    if (methodName === 'ResetHotkey') {
+      const [name] = parameters.deepUnpack();
+      if (KEYBINDINGS.includes(name))
+        this._settings.reset(name);
+      invocation.return_value(null);
+      return;
+    }
+
+    if (methodName === 'PauseHotkeys') {
+      const [paused] = parameters.deepUnpack();
+      const indicator = this._extension._indicator;
+      if (paused)
+        indicator?.disableKeybindings();
+      else
+        indicator?.enableKeybindings();
       invocation.return_value(null);
       return;
     }

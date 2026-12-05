@@ -4,6 +4,6 @@
   "description": "Clipboard history, OCR capture and semantic search for GNOME.",
   "shell-version": ["50"],
   "settings-schema": "org.clipshot.extensions.clipshot",
-  "version": 2,
-  "version-name": "1.1.0"
+  "version": 3,
+  "version-name": "1.2.0"
 }

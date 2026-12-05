@@ -112,7 +112,11 @@ Default shortcuts: `Print` (region), `Shift+Print` (window), `Alt+Print` (monito
 `Super+Shift+T` (OCR), `Super+Shift+V` (clipboard manager). `Super+V` is already the message tray.
 GNOME's built-in `show-screenshot-ui` was `Print`, `screenshot` was `Shift+Print`, and
 `screenshot-window` was `Alt+Print`. All three are cleared so the extension can bind
-`Print`, `Shift+Print` and `Alt+Print`:
+`Print`, `Shift+Print` and `Alt+Print`. The Settings hotkey editor writes the extension schema
+through `org.clipshot.Shell`, checks GNOME Shell/WM/media-key schemas for conflicts, and can
+restore those three system bindings (clearing clipshot's conflicting screenshot hotkeys). Other
+applications' shortcuts are not enumerable through this API. The three system bindings can still
+be cleared directly with:
 
 ```bash
 gsettings set org.gnome.shell.keybindings show-screenshot-ui "[]"

@@ -127,9 +127,9 @@ Current functionality also includes standalone manager copies of images, screens
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
 manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
 multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
-a Settings page with database health/maintenance and embedding-server controls, empty states
-and per-item embedding status, plus the app/dock/panel icons and the `clipshot --show` desktop
-entry.
+a Settings page with database health/maintenance, embedding-server controls and a hotkey editor,
+empty states and per-item embedding status, plus the app/dock/panel icons and the
+`clipshot --show` desktop entry.
 
 Definition of done for every stage:
 
@@ -154,7 +154,8 @@ never send `Item.text` directly for image rows.
 Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
 `GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(png: ay)`,
-`ScreenshotFeedback(png: ay)`, `Paste(text)`.
+`ScreenshotFeedback(png: ay)`, `Paste(text)`, `GetHotkeys -> a(sas)`,
+`SetHotkey(name, as)`, `ResetHotkey(name)` and `PauseHotkeys(b)`.
 
 Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
 Never move large images through JSON; D-Bus `ay` is fine.
@@ -255,6 +256,12 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `AppHandle::start_idle_monitor` checks every 30 seconds; `Infer` must keep the active-request
   guard and touch activity on every embedding request so a long request cannot be stopped
   mid-flight. The Settings page writes this value back to `config.json` atomically (`0600`).
+- Hotkey editing goes through the extension's GSettings: `GetHotkeys`/`SetHotkey`/`ResetHotkey`
+  on `org.clipshot.Shell`, not a second schema copy in the app. `PauseHotkeys(true)` must wrap a
+  recording session or Print/history presses will fire instead of being captured. Conflict
+  scanning covers GNOME Shell, WM and media-key schemas only; arbitrary third-party shortcuts
+  are not detectable. **Restore GNOME screenshot shortcuts** resets the three system bindings
+  and clears clipshot's conflicting screenshot hotkeys.
 - Global keybindings must include `Shell.ActionMode.POPUP`. GNOME sets the action mode to
   `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
   open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until

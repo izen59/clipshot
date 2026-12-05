@@ -64,6 +64,10 @@ remains available over D-Bus for tests and future UI.
 | `SetClipboardImage` | `(ay)` | set image/png via the shell's clipboard |
 | `ScreenshotFeedback` | `(ay)` | play the shutter sound and show the temporary preview |
 | `Paste` | `(s)` | set text, restore target focus, inject paste |
+| `GetHotkeys` | `-> a(sas)` | current clipshot accelerators |
+| `SetHotkey` | `(sas)` | update one clipshot hotkey |
+| `ResetHotkey` | `(s)` | restore one clipshot hotkey default |
+| `PauseHotkeys` | `(b)` | disable/enable clipshot global bindings while recording |
 
 The app **pulls** data; the extension never pushes blobs unasked. This mirrors the mature
 CopyQ approach and supports images without temp files.
@@ -207,9 +211,11 @@ second navigation page, so there is no second window and no dialog stacking.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
   image files; can optimize the database, rebuild FTS, reindex missing/malformed text/image
-  embeddings, start/restart/stop the embedding child, and edit its idle timeout. DB checks and
-  maintenance run on `spawn_blocking`; reindex and server actions run on the Tokio runtime and
-  post progress back to the GTK thread.
+  embeddings, start/restart/stop the embedding child, edit its idle timeout, and record/reset the
+  five global hotkeys. The hotkey editor checks for duplicate clipshot bindings and conflicts
+  against GNOME Shell, window-manager and media-key schemas, and can restore GNOME's screenshot
+  shortcuts. DB checks and maintenance run on `spawn_blocking`; reindex and server actions run
+  on the Tokio runtime and post progress back to the GTK thread.
 - Indexing status is not polled. `Item.embedded` is true only for a valid 256-d vector, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task

@@ -40,6 +40,12 @@ pub struct HealthReport {
     pub summary: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct HotkeyBinding {
+    pub name: String,
+    pub accelerators: Vec<String>,
+}
+
 pub fn snapshot(
     db: &Db,
     paths: &Paths,

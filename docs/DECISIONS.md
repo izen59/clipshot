@@ -364,3 +364,24 @@ live. The next embedding/search starts a fresh server.
 after sleep pays the model load cost again. A long embedding cannot be interrupted by the idle
 monitor, and setting the value to `0` keeps the old keep-alive behavior. There is still no
 failure backoff.
+
+## ADR-024 — Hotkeys are edited through the extension, not a second schema
+
+**Context:** The five global hotkeys live in the extension's GSettings schema. The app cannot rely
+on that schema being in the default GSettings search path, and setting a key does not remove an
+existing GNOME binding (PrintScreen was the real example). Users need a safe editor and a way to
+restore system bindings.
+
+**Decision:** Add `GetHotkeys`/`SetHotkey`/`ResetHotkey`/`PauseHotkeys` to `org.clipshot.Shell`.
+The app records accelerators in the focused window after pausing clipshot's bindings, then writes
+them through the extension's own `Gio.Settings`; changes apply live. The app compares canonical
+accelerators with the other clipshot hotkeys and with GNOME Shell, WM and media-key schemas and
+shows warnings. The editor offers per-row reset and a **Restore GNOME screenshot shortcuts** action
+that resets the three GNOME screenshot keys and clears conflicting clipshot screenshot hotkeys.
+`0`/Backspace clears a clipshot binding.
+
+**Consequences:** There is one source of truth for hotkeys and no duplicate schema installation.
+The manager can warn about known system conflicts without pretending to detect every third-party
+app. Restoring system screenshot shortcuts intentionally disables clipshot's screenshot hotkeys
+so the chosen GNOME binding wins; the user can then assign non-conflicting clipshot keys. GNOME
+still only loads extension code/schema changes after logout/login.

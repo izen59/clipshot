@@ -226,6 +226,24 @@ described in ADR-004. Do not paper over it with delays.
    `0`, start the server, and verify it stays running past the idle period.
 7. Settings actions must not delete or modify `~/Pictures/clipshot`.
 
+### Hotkeys
+
+1. Open Settings: the Hotkeys group lists Clipboard manager, Screenshot region/window/monitor
+   and OCR region with their current accelerators. GNOME screenshot bindings are shown below,
+   and conflicts appear in each row's subtitle.
+2. Click the pencil on a row and press a new combination. The row updates immediately; press the
+   new combination while another window is focused to confirm it works. Escape cancels a
+   recording and Backspace clears the binding.
+3. Try a duplicate (the same key on two rows) and a key used by GNOME (e.g. another Shell/WM
+   action). Both must show a warning but must not crash or silently alter the system binding.
+4. Click the reset arrow on a row: it returns to the clipshot default. Confirm the change is
+   present in `org.clipshot.extensions.clipshot` and survives a logout/login.
+5. Click **Restore GNOME screenshot shortcuts**. GNOME's Print/Shift+Print/Alt+Print bindings must
+   be restored and clipshot's three conflicting screenshot hotkeys cleared; the system row and
+   conflict warnings update. Pressing Print then opens GNOME's screenshot UI, not clipshot.
+6. While recording, other clipshot hotkeys must not fire; closing the Settings page, pressing
+   Escape, or closing the window must re-enable them.
+
 ### Embedding status
 
 1. Open the manager. Every row has a small status after the source and time: `Indexed`,

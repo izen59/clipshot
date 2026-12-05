@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,9 +9,17 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use clipshot::db::{Db, Item};
 use clipshot::dbus::{AppHandle, EmbeddingState, SettingsEvent, UiCommand};
-use clipshot::settings::{HealthReport, SettingsSnapshot};
+use clipshot::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
 
 const LIMIT: u32 = 100;
+
+const HOTKEY_ACTIONS: [(&str, &str); 5] = [
+    ("history-hotkey", "Clipboard manager"),
+    ("capture-region-hotkey", "Screenshot region"),
+    ("capture-window-hotkey", "Screenshot window"),
+    ("capture-monitor-hotkey", "Screenshot monitor"),
+    ("ocr-region-hotkey", "OCR region"),
+];
 
 const CSS: &str = r#"
 .clipshot-list {
@@ -212,6 +220,8 @@ struct Ui {
     settings: RefCell<Option<SettingsWidgets>>,
     reindex_active: Cell<bool>,
     settings_idle_loading: Cell<bool>,
+    hotkeys: RefCell<Vec<HotkeyBinding>>,
+    hotkey_recording: RefCell<Option<String>>,
     db: Arc<Db>,
     handle: AppHandle,
 }
@@ -233,6 +243,8 @@ struct SettingsWidgets {
     db_embeddings: adw::ActionRow,
     db_reindex_button: gtk::Button,
     db_maintenance: adw::ActionRow,
+    hotkeys: HashMap<String, HotkeyRowWidgets>,
+    hotkey_system: adw::ActionRow,
     llama_runtime: adw::ActionRow,
     llama_model: adw::ActionRow,
     llama_mmproj: adw::ActionRow,
@@ -240,6 +252,20 @@ struct SettingsWidgets {
     llama_idle: adw::SpinRow,
     llama_restart_button: gtk::Button,
     llama_stop_button: gtk::Button,
+}
+
+#[derive(Clone)]
+struct HotkeyRowWidgets {
+    row: adw::ActionRow,
+    value: gtk::Label,
+    edit: gtk::Button,
+    reset: gtk::Button,
+}
+
+#[derive(Clone)]
+struct SystemBinding {
+    label: String,
+    accelerator: String,
 }
 
 pub fn build(
@@ -459,11 +485,23 @@ pub fn build(
         settings: RefCell::new(None),
         reindex_active: Cell::new(false),
         settings_idle_loading: Cell::new(false),
+        hotkeys: RefCell::new(Vec::new()),
+        hotkey_recording: RefCell::new(None),
         db,
         handle,
     });
 
     ui.bind_events();
+    {
+        let weak = Rc::downgrade(&ui);
+        ui.nav.connect_popped(move |_nav, page| {
+            if page.tag().as_deref() == Some("settings") {
+                if let Some(ui) = weak.upgrade() {
+                    ui.cancel_hotkey_record();
+                }
+            }
+        });
+    }
     ui.update_filter_styles();
     ui.update_pause_controls();
     ui.refresh_view(true);
@@ -689,6 +727,64 @@ impl Ui {
                 let lower = key.to_lower();
                 let main = ui.on_main_page();
 
+                let recording = ui.hotkey_recording.borrow().clone();
+                if let Some(name) = recording {
+                    if key == gtk::gdk::Key::Escape {
+                        ui.cancel_hotkey_record();
+                    } else if key == gtk::gdk::Key::BackSpace || key == gtk::gdk::Key::Delete {
+                        ui.commit_hotkey(&name, Vec::new());
+                    } else if matches!(
+                        key,
+                        gtk::gdk::Key::Control_L
+                            | gtk::gdk::Key::Control_R
+                            | gtk::gdk::Key::Shift_L
+                            | gtk::gdk::Key::Shift_R
+                            | gtk::gdk::Key::Alt_L
+                            | gtk::gdk::Key::Alt_R
+                            | gtk::gdk::Key::Super_L
+                            | gtk::gdk::Key::Super_R
+                            | gtk::gdk::Key::Meta_L
+                            | gtk::gdk::Key::Meta_R
+                    ) {
+                        // Wait for the non-modifier key.
+                    } else {
+                        let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+                        if gtk::accelerator_valid(key, modifiers) {
+                            let bare = key == gtk::gdk::Key::Print
+                                || matches!(
+                                    key,
+                                    gtk::gdk::Key::F1
+                                        | gtk::gdk::Key::F2
+                                        | gtk::gdk::Key::F3
+                                        | gtk::gdk::Key::F4
+                                        | gtk::gdk::Key::F5
+                                        | gtk::gdk::Key::F6
+                                        | gtk::gdk::Key::F7
+                                        | gtk::gdk::Key::F8
+                                        | gtk::gdk::Key::F9
+                                        | gtk::gdk::Key::F10
+                                        | gtk::gdk::Key::F11
+                                        | gtk::gdk::Key::F12
+                                );
+                            let strong = modifiers.intersects(
+                                gtk::gdk::ModifierType::CONTROL_MASK
+                                    | gtk::gdk::ModifierType::ALT_MASK
+                                    | gtk::gdk::ModifierType::SUPER_MASK,
+                            );
+                            if bare || strong {
+                                let accelerator = gtk::accelerator_name(key, modifiers).to_string();
+                                ui.commit_hotkey(&name, vec![accelerator]);
+                            } else {
+                                ui.hotkey_message(
+                                    "Use Ctrl, Alt or Super plus a key, or a function key",
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+
                 if key == gtk::gdk::Key::Escape {
                     if main {
                         if ui.selected_items().len() > 1 {
@@ -769,10 +865,16 @@ impl Ui {
             self.list.add_controller(controller);
         }
 
-        self.window.connect_close_request(move |window| {
-            window.set_visible(false);
-            glib::Propagation::Stop
-        });
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_close_request(move |window| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.cancel_hotkey_record();
+                }
+                window.set_visible(false);
+                glib::Propagation::Stop
+            });
+        }
 
         let actions = gtk::gio::SimpleActionGroup::new();
 
@@ -1557,7 +1659,8 @@ impl Ui {
         }
     }
 
-    fn close_subpage(&self) {
+    fn close_subpage(self: &Rc<Self>) {
+        self.cancel_hotkey_record();
         if !self.on_main_page() {
             self.nav.pop_to_tag("main");
             self.search.grab_focus();
@@ -1592,6 +1695,8 @@ impl Ui {
             self.nav.push(&page);
         }
         self.handle.settings_snapshot();
+        self.handle.request_hotkeys();
+        self.refresh_hotkey_rows();
     }
 
     fn ensure_settings_page(self: &Rc<Self>) -> adw::NavigationPage {
@@ -1606,6 +1711,53 @@ impl Ui {
 
     fn build_settings_page(self: &Rc<Self>) -> (adw::NavigationPage, SettingsWidgets) {
         let preferences = adw::PreferencesPage::new();
+
+        let hotkeys_group = adw::PreferencesGroup::builder()
+            .title("Hotkeys")
+            .description(
+                "Global clipshot shortcuts. GNOME/system conflicts are warned here; other apps cannot be checked.",
+            )
+            .build();
+        let mut hotkey_rows = HashMap::new();
+        for (name, title) in HOTKEY_ACTIONS {
+            let row = settings_row(title, "Loading…");
+            let value = gtk::Label::new(Some("…"));
+            value.add_css_class("dim-label");
+            let edit = gtk::Button::builder()
+                .icon_name("document-edit-symbolic")
+                .tooltip_text("Change shortcut · Backspace clears")
+                .build();
+            edit.add_css_class("flat");
+            let reset = gtk::Button::builder()
+                .icon_name("edit-undo-symbolic")
+                .tooltip_text("Reset to clipshot default")
+                .build();
+            reset.add_css_class("flat");
+            let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            suffix.append(&value);
+            suffix.append(&edit);
+            suffix.append(&reset);
+            row.add_suffix(&suffix);
+            hotkeys_group.add(&row);
+            hotkey_rows.insert(
+                name.to_owned(),
+                HotkeyRowWidgets {
+                    row,
+                    value,
+                    edit,
+                    reset,
+                },
+            );
+        }
+        let hotkey_system = settings_row("GNOME screenshot shortcuts", "Checking…");
+        let hotkey_system_button = gtk::Button::with_label("Restore");
+        hotkey_system_button.add_css_class("flat");
+        hotkey_system_button.set_tooltip_text(Some(
+            "Restore GNOME's screenshot keybindings and clear conflicting clipshot screenshot hotkeys",
+        ));
+        hotkey_system.add_suffix(&hotkey_system_button);
+        hotkeys_group.add(&hotkey_system);
+        preferences.add(&hotkeys_group);
 
         let db_group = adw::PreferencesGroup::builder().title("Database").build();
         let db_summary = settings_row("History", "Loading…");
@@ -1700,6 +1852,8 @@ impl Ui {
             refresh.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
                     ui.handle.settings_snapshot();
+                    ui.handle.request_hotkeys();
+                    ui.refresh_hotkey_rows();
                 }
             });
         }
@@ -1795,6 +1949,32 @@ impl Ui {
             });
         }
 
+        for (name, row) in &hotkey_rows {
+            let weak = Rc::downgrade(self);
+            let action = name.clone();
+            row.edit.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.begin_hotkey_record(&action);
+                }
+            });
+
+            let weak = Rc::downgrade(self);
+            let action = name.clone();
+            row.reset.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.reset_hotkey(&action);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            hotkey_system_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.restore_system_shortcuts();
+                }
+            });
+        }
+
         let widgets = SettingsWidgets {
             toast,
             db_summary,
@@ -1804,6 +1984,8 @@ impl Ui {
             db_embeddings,
             db_reindex_button,
             db_maintenance,
+            hotkeys: hotkey_rows,
+            hotkey_system,
             llama_runtime,
             llama_model,
             llama_mmproj,
@@ -1827,6 +2009,10 @@ impl Ui {
             }
             SettingsEvent::Health(report) => {
                 self.apply_settings_health(&widgets, &report);
+            }
+            SettingsEvent::Hotkeys(bindings) => {
+                *self.hotkeys.borrow_mut() = bindings;
+                self.refresh_hotkey_rows();
             }
             SettingsEvent::ReindexProgress {
                 done,
@@ -1874,6 +2060,14 @@ impl Ui {
                     widgets.db_integrity.set_subtitle("Check failed");
                     widgets.db_integrity_button.set_sensitive(true);
                 }
+                if text.starts_with("Could not read clipshot hotkeys") {
+                    for row in widgets.hotkeys.values() {
+                        row.row.set_subtitle("Unavailable");
+                    }
+                    widgets
+                        .hotkey_system
+                        .set_subtitle(&screenshot_system_state());
+                }
                 if text.starts_with("Database optimized")
                     || text.starts_with("Optimize failed")
                     || text.starts_with("Search index rebuilt")
@@ -1886,6 +2080,109 @@ impl Ui {
                 self.settings_toast(&widgets, &text, error);
             }
         }
+    }
+
+    fn begin_hotkey_record(self: &Rc<Self>, name: &str) {
+        self.hotkey_recording.replace(Some(name.to_owned()));
+        self.handle.pause_hotkeys(true);
+        self.refresh_hotkey_rows();
+    }
+
+    fn cancel_hotkey_record(self: &Rc<Self>) {
+        let was_recording = self.hotkey_recording.borrow_mut().take().is_some();
+        if was_recording {
+            self.handle.pause_hotkeys(false);
+            self.refresh_hotkey_rows();
+        }
+    }
+
+    fn commit_hotkey(self: &Rc<Self>, name: &str, accelerators: Vec<String>) {
+        self.hotkey_recording.borrow_mut().take();
+        self.handle.set_hotkey(name.to_owned(), accelerators);
+        if let Some(widgets) = self.settings.borrow().as_ref() {
+            if let Some(row) = widgets.hotkeys.get(name) {
+                row.row.set_subtitle("Saving…");
+            }
+        }
+    }
+
+    fn reset_hotkey(self: &Rc<Self>, name: &str) {
+        self.cancel_hotkey_record();
+        self.handle.reset_hotkey(name.to_owned());
+        if let Some(widgets) = self.settings.borrow().as_ref() {
+            if let Some(row) = widgets.hotkeys.get(name) {
+                row.row.set_subtitle("Resetting…");
+            }
+        }
+    }
+
+    fn restore_system_shortcuts(self: &Rc<Self>) {
+        self.cancel_hotkey_record();
+        let Some(settings) = system_settings("org.gnome.shell.keybindings") else {
+            self.hotkey_message("Could not open GNOME keybinding settings", true);
+            return;
+        };
+        for key in ["show-screenshot-ui", "screenshot", "screenshot-window"] {
+            settings.reset(key);
+        }
+
+        self.handle.set_hotkeys(vec![
+            ("capture-region-hotkey".to_owned(), Vec::new()),
+            ("capture-window-hotkey".to_owned(), Vec::new()),
+            ("capture-monitor-hotkey".to_owned(), Vec::new()),
+        ]);
+        self.refresh_hotkey_rows();
+        self.hotkey_message(
+            "GNOME screenshot shortcuts restored; clipshot screenshot hotkeys cleared",
+            false,
+        );
+    }
+
+    fn hotkey_message(self: &Rc<Self>, text: &str, error: bool) {
+        if let Some(widgets) = self.settings.borrow().as_ref().cloned() {
+            self.settings_toast(&widgets, text, error);
+        }
+    }
+
+    fn refresh_hotkey_rows(self: &Rc<Self>) {
+        let Some(widgets) = self.settings.borrow().as_ref().cloned() else {
+            return;
+        };
+        let bindings = self.hotkeys.borrow().clone();
+        let system = system_bindings();
+        let recording = self.hotkey_recording.borrow().clone();
+
+        for (name, row) in &widgets.hotkeys {
+            let accelerators = bindings
+                .iter()
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.accelerators.clone())
+                .unwrap_or_default();
+
+            if accelerators.is_empty() {
+                row.value.set_text("Disabled");
+                row.value.add_css_class("dim-label");
+            } else {
+                let display = accelerators
+                    .iter()
+                    .map(|accelerator| format_accelerator(accelerator))
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                row.value.set_text(&display);
+                row.value.remove_css_class("dim-label");
+            }
+
+            let subtitle = if recording.as_deref() == Some(name.as_str()) {
+                "Press a shortcut… Escape cancels, Backspace clears".to_owned()
+            } else {
+                hotkey_status(name, &accelerators, &bindings, &system)
+            };
+            row.row.set_subtitle(&subtitle);
+        }
+
+        widgets
+            .hotkey_system
+            .set_subtitle(&screenshot_system_state());
     }
 
     fn apply_settings_snapshot(&self, widgets: &SettingsWidgets, snapshot: &SettingsSnapshot) {
@@ -2318,6 +2615,157 @@ impl Ui {
             self.pause_button.set_tooltip_text(Some("Pause recording"));
         }
     }
+}
+
+const SYSTEM_SCHEMAS: [&str; 4] = [
+    "org.gnome.shell.keybindings",
+    "org.gnome.desktop.wm.keybindings",
+    "org.gnome.settings-daemon.plugins.media-keys",
+    "org.gnome.mutter.keybindings",
+];
+
+fn hotkey_label(name: &str) -> &str {
+    HOTKEY_ACTIONS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, label)| *label)
+        .unwrap_or(name)
+}
+
+fn canonical_accelerator(accelerator: &str) -> Option<String> {
+    let (key, modifiers) = gtk::accelerator_parse(accelerator)?;
+    let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+    Some(gtk::accelerator_name(key, modifiers).to_string())
+}
+
+fn format_accelerator(accelerator: &str) -> String {
+    match gtk::accelerator_parse(accelerator) {
+        Some((key, modifiers)) => gtk::accelerator_get_label(key, modifiers).to_string(),
+        None => accelerator.to_owned(),
+    }
+}
+
+fn hotkey_status(
+    name: &str,
+    accelerators: &[String],
+    bindings: &[HotkeyBinding],
+    system: &[SystemBinding],
+) -> String {
+    if accelerators.is_empty() {
+        return "No shortcut assigned".to_owned();
+    }
+    let own: HashSet<String> = accelerators
+        .iter()
+        .filter_map(|accelerator| canonical_accelerator(accelerator))
+        .collect();
+    if own.is_empty() {
+        return "Unrecognized shortcut".to_owned();
+    }
+
+    for other in bindings {
+        if other.name == name {
+            continue;
+        }
+        let other_set: HashSet<String> = other
+            .accelerators
+            .iter()
+            .filter_map(|accelerator| canonical_accelerator(accelerator))
+            .collect();
+        if own.intersection(&other_set).next().is_some() {
+            return format!("Also used by {}", hotkey_label(&other.name));
+        }
+    }
+
+    for binding in system {
+        if let Some(accelerator) = canonical_accelerator(&binding.accelerator) {
+            if own.contains(&accelerator) {
+                return format!("Conflicts with {}", binding.label);
+            }
+        }
+    }
+
+    "Active".to_owned()
+}
+
+fn system_settings(id: &str) -> Option<gtk::gio::Settings> {
+    let source = gtk::gio::SettingsSchemaSource::default()?;
+    let schema = source.lookup(id, true)?;
+    Some(gtk::gio::Settings::new_full(
+        &schema,
+        None::<&gtk::gio::SettingsBackend>,
+        None::<&str>,
+    ))
+}
+
+fn variant_accels(value: &gtk::glib::Variant) -> Vec<String> {
+    match value.type_().as_str() {
+        "as" => value.get::<Vec<String>>().unwrap_or_default(),
+        "s" => value
+            .get::<String>()
+            .map(|accelerator| vec![accelerator])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn system_setting_accels(id: &str, key: &str) -> Vec<String> {
+    system_settings(id)
+        .map(|settings| variant_accels(&settings.value(key)))
+        .unwrap_or_default()
+}
+
+fn system_bindings() -> Vec<SystemBinding> {
+    let mut bindings = Vec::new();
+    for schema in SYSTEM_SCHEMAS {
+        let Some(settings) = system_settings(schema) else {
+            continue;
+        };
+        let Some(schema_info) = settings.settings_schema() else {
+            continue;
+        };
+        for key in schema_info.list_keys() {
+            let key = key.as_str();
+            for accelerator in variant_accels(&settings.value(key)) {
+                if accelerator.trim().is_empty() {
+                    continue;
+                }
+                bindings.push(SystemBinding {
+                    label: system_label(schema, key),
+                    accelerator,
+                });
+            }
+        }
+    }
+    bindings
+}
+
+fn system_label(schema: &str, key: &str) -> String {
+    let group = match schema {
+        "org.gnome.shell.keybindings" => "GNOME Shell",
+        "org.gnome.desktop.wm.keybindings" => "GNOME window manager",
+        "org.gnome.settings-daemon.plugins.media-keys" => "GNOME media keys",
+        "org.gnome.mutter.keybindings" => "GNOME Mutter",
+        _ => "GNOME",
+    };
+    format!("{group}: {}", key.replace('-', " "))
+}
+
+fn screenshot_system_state() -> String {
+    let mut parts = Vec::new();
+    for (key, label) in [
+        ("show-screenshot-ui", "UI"),
+        ("screenshot", "Screenshot"),
+        ("screenshot-window", "Window"),
+    ] {
+        let accelerators = system_setting_accels("org.gnome.shell.keybindings", key);
+        match accelerators.first() {
+            Some(accelerator) => {
+                parts.push(format!("{label}: {}", format_accelerator(accelerator)))
+            }
+            None => parts.push(format!("{label}: unbound")),
+        }
+    }
+    parts.join(" · ")
 }
 
 fn settings_row(title: &str, subtitle: &str) -> adw::ActionRow {

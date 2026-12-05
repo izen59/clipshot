@@ -113,6 +113,17 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - Auto-sleep only stops that child after the configured quiet period; it does not stop the
   manager or touch history. Saving the timeout rewrites `config.json` atomically (`0600`).
 
+## Hotkeys
+
+- The app stores hotkeys only in the extension's GSettings schema; it never logs or stores
+  clipboard content while recording a shortcut.
+- `PauseHotkeys` temporarily disables clipshot's global bindings while a shortcut is recorded;
+  it is re-enabled on save, cancel, page close, or window close.
+- Conflict warnings read only GNOME's keybinding schemas (Shell, WM, media keys). They cannot
+  enumerate arbitrary third-party application shortcuts.
+- **Restore GNOME screenshot shortcuts** resets the three GNOME keys and clears clipshot's
+  conflicting screenshot hotkeys; it does not touch history or files.
+
 ## D-Bus exposure
 
 - Both services are on the session bus, same user. There is no authentication because the bus
