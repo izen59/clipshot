@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance, embedding-server controls and hotkey editing, empty states, per-item embedding/described status and a database-backed More Info page. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. The optional VisionPsy2 VLM adds image actions (Markdown, code, LaTeX, JSON, read text, description) and opt-in search descriptions. Work after v1: the formal four-app paste matrix.
+> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search and an explicit copy action, but is never shown in the list. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance, embedding-server controls and hotkey editing, empty states, per-item embedding/described status and a database-backed More Info page. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. The optional VisionPsy2 VLM adds image actions (Markdown, code, LaTeX, JSON, read text, description) and opt-in search descriptions. Work after v1: the formal four-app paste matrix.
 
 ## Why both a Rust app and an extension?
 
@@ -218,14 +218,15 @@ at lower weight; they never replace OCR or image vectors.
   Forget. Right-click or ⋮ offers the same batch actions. Clicking empty space or pressing Escape
   clears a multi-selection.
 - **Row actions:** the ⋮ button or a right-click offers Paste/Copy/Preview/More Info for text,
-  Open Preview/More Info for images, Pin/Unpin and Forget. Image menus also have **Extract with
-  VLM** with Markdown, code, LaTeX, JSON, read text and describe. Right-clicking an unselected row
-  while several rows are selected makes that row the only selection.
+  Open Preview/More Info for images, Pin/Unpin and Forget. Image menus also have **Copy text
+  (OCR)** when OCR found text, and **Extract with VLM** with Markdown, code, LaTeX, JSON, read
+  text and describe. Right-clicking an unselected row while several rows are selected makes that
+  row the only selection.
 - **More Info:** opens a read-only page with the item type, source, capture time, pin state,
   database ID, SHA-256, stored path, file size and image dimensions, embedding dimensions,
-  OCR character count (never its text), and—for described images—the full search description,
-  model/prompt version and description embedding. The description can be copied from here.
-  Text rows show character and byte counts instead of image fields.
+  OCR character count (`used for search, not shown`), and—for described images—the full search
+  description, model/prompt version and description embedding. The description can be copied from
+  here. Text rows show character and byte counts instead of image fields.
 - **Previews:** text opens a read-only preview with a Copy button; an image opens the
   full-resolution manager copy in an in-window preview page, with an **Extract with VLM** menu
   in the header. A VLM result opens its own preview with a Copy button. The back button returns

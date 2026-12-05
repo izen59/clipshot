@@ -23,9 +23,10 @@ Operational contract for anyone (human or agent) changing clipshot.
 - **Three separate tools, one process.** Screenshot actions only save a PNG to
   `$XDG_PICTURES_DIR/clipshot` and copy it to the clipboard. They must not insert history rows,
   OCR, or embed. The clipboard manager observes every clipboard change and owns history: it
-  ingests text and supported raster images (PNG/JPEG/WebP/BMP), OCRs images for search only,
-  and embeds them. Never display image OCR text in the manager. The database never holds image
-  bytes: only a thumbnail, the managed path, OCR text and a vector. OCR actions save no image.
+  ingests text and supported raster images (PNG/JPEG/WebP/BMP), OCRs images for search and an
+  explicit copy action, and embeds them. Never display image OCR text in the manager. The
+  database never holds image bytes: only a thumbnail, the managed path, OCR text and a vector.
+  OCR actions save no image.
 - **Images are manager-owned.** A copied image gets an independent, byte-for-byte copy at
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving its original format and
   extension. Never hardlink it to `~/Pictures/clipshot`; duplicate storage is intentional so the
@@ -136,9 +137,9 @@ preview, right-click retry in the region selector, a capped image history (500 /
 manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
 multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
 a Settings page with database health/maintenance, embedding-server controls, a hotkey editor and
-optional image understanding (VLM actions plus opt-in search descriptions), empty states,
-per-item embedding/described status and a database-backed **More Info** page, plus the
-app/dock/panel icons and the `clipshot --show` desktop entry.
+optional image understanding (VLM actions plus opt-in search descriptions), explicit
+**Copy text (OCR)**, empty states, per-item embedding/described status and a database-backed
+**More Info** page, plus the app/dock/panel icons and the `clipshot --show` desktop entry.
 
 Definition of done for every stage:
 
@@ -284,6 +285,9 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   size, image dimensions, vector dimensions and caption model/version. `Item.described` drives
   the `Described` badge; `CaptionIndexed` updates the visible badge live without rebuilding the
   list.
+- **Copy text (OCR)** is the only path that exposes `items.text` for image rows. It calls
+  `copy_text` and is shown only when OCR text exists. Do not render OCR text in More Info,
+  previews, search results or logs.
 - The row menu must build its model in the popover's `show` handler, not only in
   `MenuButton::activate`; otherwise the popover can open empty. VLM result pages use unique
   navigation tags (`vlm-N`) so pushing a result from an open image preview cannot trigger

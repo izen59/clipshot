@@ -46,8 +46,9 @@ secrets.
 
 - Text entries: the text, source app, timestamp, SHA-256.
 - Image entries: a downscaled thumbnail (WebP), manager-owned full-resolution path, OCR text,
-  source app, timestamp, SHA-256. The OCR text exists for search only and is never displayed by
-  the manager. Image bytes are **not** stored in SQLite.
+  source app, timestamp, SHA-256. The OCR text exists for search and an explicit
+  **Copy text (OCR)** action; it is never displayed by the manager and never logged. Image bytes
+  are **not** stored in SQLite.
 - The manager writes an independent, byte-for-byte copy to
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (file `0600`, directory `0700`), preserving the
   original format. It never hardlinks: deleting or moving a `~/Pictures/clipshot` screenshot

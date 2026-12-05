@@ -147,7 +147,8 @@ a supported raster image (PNG/JPEG/WebP/BMP). Images win over text representatio
    `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the original bytes and
    extension. No hardlinks: the manager copy and `~/Pictures/clipshot` are fully independent;
 3. downscale a WebP thumbnail;
-4. OCR for FTS only (`Item::display_text` renders image rows as `[image]`);
+4. OCR for search and the explicit **Copy text (OCR)** action (`Item::display_text` renders
+   image rows as `[image]`);
 5. insert the row (thumb, managed path, OCR text, source, hash);
 6. embed the image (OCR text is the vector fallback), prune old unpinned images, refresh the UI.
 
@@ -293,10 +294,11 @@ SHA-256: a duplicate copy bumps `ts` and `source_app`, and repairs a missing/old
 thumbnail instead of inserting another row. `Forget` (single or a multi-selection) deletes the
 rows in one transaction, along with the FTS entries, vectors, captions and manager-owned image
 copies; FTS triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never
-deleted. Batch Copy includes text rows only and never image OCR text.
+deleted. Batch Copy includes text rows only; image OCR is copied only through its explicit
+**Copy text (OCR)** action.
 
 Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
-used only for search; the manager never displays it. Full images live under
+used for search and explicit copying; the manager never displays it. Full images live under
 `$XDG_DATA_HOME/clipshot/images` (manager, original format) and `~/Pictures/clipshot`
 (user-visible screenshots), never inside SQLite. Unpinned image history is capped at 500 rows /
 2 GiB of managed files and pruned oldest-first; pinned rows are exempt. OCR actions create no

@@ -1310,6 +1310,28 @@ impl Ui {
         }
         actions.add_action(&info);
 
+        let copy_ocr = gtk::gio::SimpleAction::new("copy-ocr", None);
+        {
+            let weak = Rc::downgrade(self);
+            copy_ocr.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    if let Some(item) = ui.item_by_id(id) {
+                        if item.kind != "image" {
+                            return;
+                        }
+                        match item.text.filter(|text| !text.trim().is_empty()) {
+                            Some(text) => {
+                                ui.handle.copy_text(text);
+                                ui.show_toast("OCR text copied");
+                            }
+                            None => ui.show_toast("No OCR text for this image"),
+                        }
+                    }
+                }
+            });
+        }
+        actions.add_action(&copy_ocr);
+
         let preview = gtk::gio::SimpleAction::new("preview", None);
         {
             let weak = Rc::downgrade(self);
@@ -1478,6 +1500,13 @@ impl Ui {
         let item_actions = gtk::gio::Menu::new();
         if item.kind == "image" {
             item_actions.append(Some("Open Preview"), Some("item.preview"));
+            if item
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                item_actions.append(Some("Copy text (OCR)"), Some("item.copy-ocr"));
+            }
             if let Some(vlm) = self.vlm_menu() {
                 item_actions.append_submenu(Some("Extract with VLM"), &vlm);
             }
@@ -2884,11 +2913,14 @@ impl Ui {
 
         if details.kind == "image" {
             index_group.add(&settings_row(
-                "Image OCR",
+                "OCR text",
                 &if details.text_chars == 0 {
                     "None".to_owned()
                 } else {
-                    format!("{} characters (hidden from the list)", details.text_chars)
+                    format!(
+                        "{} characters · used for search, not shown",
+                        details.text_chars
+                    )
                 },
             ));
 

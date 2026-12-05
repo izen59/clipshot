@@ -470,7 +470,9 @@ Expected:
 1. `./scripts/fetch-models.sh --vlm`, restart clipshot, open Settings → **Image understanding**.
    The VLM model and projector must show `ready`; the server can be started/stopped here.
 2. Right-click an image row (or use its ⋮ menu): **Extract with VLM** must list Markdown, code,
-   LaTeX, JSON, Read text again and Describe. The image preview header has the same menu.
+   LaTeX, JSON, Read text again and Describe. The image preview header has the same menu. An image
+   with OCR text must also show **Copy text (OCR)**; copying it must put the extracted text on the
+   clipboard without displaying it in the manager.
 3. Choose **Copy as code** on a code screenshot. A `VLM · Code` preview must open with the exact
    code in a monospace view; the Copy button sets the clipboard. The result must not create a
    history row by itself.
@@ -484,8 +486,8 @@ Expected:
    the row or search output.
 7. The image row must now show the `Described` check badge. Open **More Info** and verify it shows
    the full description, model/prompt version, description-embedding dimensions, image file size
-   and dimensions, vector dimensions, OCR character count (never the OCR text), SHA-256 and path.
-   The description copy button must set the clipboard. Text rows must open More Info with
+   and dimensions, vector dimensions, OCR character count (`used for search, not shown`), SHA-256
+   and path. The description copy button must set the clipboard. Text rows must open More Info with
    character/byte counts instead of image fields.
 8. Disable descriptions or press **Clear**: `Described` badges disappear after refresh, caption
    rows are gone, keyword/vector search returns to its previous results, and OCR text/image

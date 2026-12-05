@@ -139,8 +139,9 @@ own desktop activation is not used.
 **Decision:** SHA-256 unique; duplicate copies bump `ts`/`source_app` and repair a stale `path`.
 FTS5 external content with explicit triggers. `Forget` deletes the row, FTS entry, vector and
 manager-owned image copy; it never deletes a `~/Pictures/clipshot` file. Image rows keep the
-thumb, manager-owned full-resolution path and OCR text for search only; bytes are never in
-SQLite. Text rows live forever. Unpinned image history is capped at 500 rows / 2 GiB and pruned
+thumb, manager-owned full-resolution path and OCR text for search plus the explicit
+**Copy text (OCR)** action; bytes are never in SQLite. OCR text is never displayed.
+Text rows live forever. Unpinned image history is capped at 500 rows / 2 GiB and pruned
 oldest-first; pinned rows are exempt.
 
 **Consequences:** The manager owns a durable, self-contained image history: every copied image is
