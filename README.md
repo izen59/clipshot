@@ -187,11 +187,10 @@ matches appear first, then the hybrid embedding ranking updates the list when it
 - **Pause:** the header pause button stops recording and shows a banner with Resume.
 - **Empty states:** the window explains an empty history, an empty filter or a search with no
   matches, with Clear Search or Show All Items actions.
-- **Indexing status:** a new row shows a small spinner and `Indexing…` while its semantic vector
-  is being created, `Index failed` if embedding fails, and `Not indexed` when no vector exists.
-  A freshly indexed image shows a green `Searchable` confirmation for about 8 seconds, so a
-  fast GPU embed still gives visible feedback. The footer mirrors active/failed work. This is
-  event-driven — there is no polling or fake progress.
+- **Indexing status:** every row shows a permanent small status after the source and time:
+  `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` with a spinner. The status comes from
+  the `vectors` table and the live embedding task — there is no polling or fake progress. The
+  footer spinner still indicates search or indexing activity.
 - **Feedback:** pin, copy, forget and pause actions show a short toast.
 
 ## Docs

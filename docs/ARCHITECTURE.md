@@ -199,10 +199,9 @@ second navigation page, so there is no second window and no dialog stacking.
 - Indexing status is not polled. `Item.embedded` is derived from the `vectors` table, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
-  starts and finishes; the row badge and footer update in place. A fresh image keeps a
-  `Searchable` badge for `READY_BADGE_WINDOW` (8 s) because a warm GPU embed can finish before
-  the window renders. A restart turns unfinished rows into `Not indexed` instead of leaving a
-  permanent spinner.
+  starts and finishes; the row status and footer spinner update in place. Every row shows
+  `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` after the source and time. A restart
+  turns unfinished rows into `Not indexed` instead of leaving a permanent spinner.
 
 ## Storage
 

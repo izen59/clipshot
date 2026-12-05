@@ -167,14 +167,13 @@ described in ADR-004. Do not paper over it with delays.
 
 ### Embedding status
 
-1. Copy a large image or take a screenshot, then open the manager immediately. The new row shows
-   `Indexing…` with a small spinner and the footer says `Indexing 1 item…`; both clear when the
-   vector is stored. The row stays in place and keeps its selection.
-2. Wait until the image has a vector, then open the manager within a few seconds. A freshly
-   indexed image shows a green `Searchable` confirmation, which disappears after about 8 s.
-   Opening the manager later shows no badge.
+1. Open the manager. Every row has a small status after the source and time: `Indexed`,
+   `Not indexed`, `Index failed`, or `Indexing…` with a spinner.
+2. Copy a large image or take a screenshot, then open the manager immediately. The new row may
+   show `Indexing…`; when the vector is stored it becomes the permanent `Indexed` text. The row
+   stays in place and keeps its selection.
 3. Point `CLIPSHOT_MODEL_DIR` at a directory with no embedder and copy an image. The row shows
-   `Index failed`, the footer says `1 item not searchable`, and keyword search still works.
+   `Index failed` and keyword search still works.
 4. A row with no vector and no active task shows `Not indexed`. Restart the app while a row is
    unindexed; it must show `Not indexed`, not a spinner that never stops.
 5. Confirm the status changes without the list jumping: the selected row stays selected and the
