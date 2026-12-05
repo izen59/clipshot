@@ -9,6 +9,7 @@ pub mod capture;
 pub mod db;
 pub mod dbus;
 pub mod infer;
+pub mod mmproj;
 pub mod ocr;
 pub mod paths;
 pub mod search;

@@ -239,6 +239,10 @@ On a GPU machine the journal says `embedding server on GPU (Vulkan)`, the device
 a `Vulkan0` entry and the server has `-ngl all`. On a machine with no `/dev/dri/renderD*` the
 journal says `CPU` and the server has `-ngl 0`.
 
+The first server start also logs `disabled the unused audio encoder in the mmproj`; afterwards
+the projector hash is `6fa5d091…` and `./scripts/fetch-models.sh --embed` still reports `ok`.
+The audio tensors remain in the file but are not loaded.
+
 Copy the string
 `Error: listen EADDRINUSE: address already in use 127.0.0.1:8080`, then search:
 

@@ -221,9 +221,15 @@ impl Server {
 
         // Unsloth's projector is the compatible one. The current official
         // ggml-org "main" projector is a mislabeled qwen3vl_merger and must not
-        // be used.
+        // be used. Disable its unused audio encoder (~328 MB) before loading;
+        // video has no separate encoder and uses the vision path.
         let mmproj = paths.embedder_mmproj();
         if mmproj.is_file() {
+            match crate::mmproj::disable_audio(&mmproj) {
+                Ok(true) => eprintln!("clipshot: disabled the unused audio encoder in the mmproj"),
+                Ok(false) => {}
+                Err(error) => eprintln!("clipshot: could not disable mmproj audio: {error}"),
+            }
             command.arg("--mmproj").arg(&mmproj);
         }
         let mut child = command

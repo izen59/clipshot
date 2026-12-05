@@ -214,6 +214,27 @@ The llama-server command uses `--mmproj` with `--ctx-size/--batch-size/--ubatch-
 Without the projector, image input returns `500 image input is not supported`; image rows then
 fall back to OCR-text vectors.
 
+## Vision-only projector
+
+The Unsloth mmproj advertises both encoders:
+
+- vision tensors: **225.9 MB**
+- audio tensors: **327.6 MB**
+- projector tensors: **1.3 MB**
+
+llama.cpp loads every advertised modality, even though clipshot only sends images. On first
+server start `src/mmproj.rs` flips `clip.has_audio_encoder` from true to false in place and
+leaves the audio tensors on disk; llama.cpp then loads vision only. Measured VRAM delta for the
+embedding server on the RX 9060 XT:
+
+- original mmproj: **1.60 GB**
+- vision-only metadata: **1.19 GB**
+- saving: **~0.4 GB**; image embed stays at ~0.07 s warm
+
+The patched file hash is `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a309244ace65f742`
+(original `90e7b023…`). `scripts/fetch-models.sh` accepts either, so it does not re-download a
+patched model. There is no video encoder in the model; video frames are images.
+
 ## Screenshot tool vs clipboard manager
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`) and copy

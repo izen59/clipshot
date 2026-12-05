@@ -17,6 +17,9 @@ MMPROJ_URL="https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/mm
 # Both text and projector are Unsloth. The current official ggml-org "main" projector is a
 # qwen3vl_merger upload (projection_dim 1024) and does not belong to this model.
 MMPROJ_SHA="90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460"
+# clipshot flips clip.has_audio_encoder to false once so llama.cpp does not load
+# the unused 328 MB audio encoder. Accept the original or that patched file.
+MMPROJ_PATCHED_SHA="6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a309244ace65f742"
 
 VLM_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/VisionPsy2-850M-q5_k_m-imat.gguf"
 VLM_SHA="daf295e7eddfa602a4347d0bd37ea15db8ad31b92db1201545dde3701a9b0d32"
@@ -66,6 +69,16 @@ check() {
   [ -f "$path" ] && printf '%s  %s\n' "$sha" "$path" | sha256sum -c --status
 }
 
+check_any() {
+  local path=$1
+  shift
+  local sha
+  for sha in "$@"; do
+    check "$path" "$sha" && return 0
+  done
+  return 1
+}
+
 fetch() {
   local url=$1 path=$2 sha=$3 label=$4
 
@@ -92,7 +105,12 @@ fi
 
 if [ "$want_embed" = 1 ]; then
   fetch "$EMBED_URL" "$MODEL_DIR/embed/embeddinggemma-2-Q8_0.gguf" "$EMBED_SHA" "EmbeddingGemma-2 Q8"
-  fetch "$MMPROJ_URL" "$MODEL_DIR/embed/mmproj-embeddinggemma-2-Q8_0.gguf" "$MMPROJ_SHA" "EmbeddingGemma-2 mmproj Q8"
+  mmproj="$MODEL_DIR/embed/mmproj-embeddinggemma-2-Q8_0.gguf"
+  if check_any "$mmproj" "$MMPROJ_SHA" "$MMPROJ_PATCHED_SHA"; then
+    echo "ok      EmbeddingGemma-2 mmproj Q8"
+  else
+    fetch "$MMPROJ_URL" "$mmproj" "$MMPROJ_SHA" "EmbeddingGemma-2 mmproj Q8"
+  fi
 fi
 
 if [ "$want_vlm" = 1 ]; then

@@ -81,8 +81,10 @@ the CPU backend. Defer VisionPsy2 850M q5_k_m-imat + mmproj (692 MB) and the tab
 **Image vectors:** use Unsloth's projector (`gemma4v`, projection_dim 512, SHA `90e7b0…`) with
 the Unsloth text Q8. The current official `ggml-org` `main` projector is a mis-uploaded
 `qwen3vl_merger` (1024, no audio) and is rejected. Verified red/blue image cosine 0.891,
-cross-modal 0.605. If the projector is absent, `embed_image` falls back to the screenshot's
-OCR text.
+cross-modal 0.605. On first start the app flips `clip.has_audio_encoder` to false: the audio
+encoder is 327.6 MB of the 554.7 MB mmproj, is never used, and costs ~0.4 GB VRAM. Video has no
+separate encoder (frames go through vision). If the projector is absent, `embed_image` falls
+back to the screenshot's OCR text.
 
 **Consequences:** v1 is complete for the brief's semantic search. The model footprint is
 341 MB, not 1 GB. The VLM never touches the OCR path.

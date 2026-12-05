@@ -9,6 +9,7 @@ Not committed. Fetch them with `scripts/fetch-models.sh` (default: OCR + embedde
 | OCR dictionary | `ocr/ppocrv6_dict.txt` | 74,947 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
 | Embedder (Unsloth) | `embed/embeddinggemma-2-Q8_0.gguf` | 309,855,520 | `6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc` |
 | Image projector (Unsloth) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,120 | `90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460` |
+| Image projector, vision-only (patched) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,120 | `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a309244ace65f742` |
 
 Deferred VLM (`--vlm`, not part of v1):
 
@@ -26,3 +27,8 @@ Both text weights and projector are Unsloth. Unsloth’s projector is `gemma4v`,
 512, and works with the Unsloth text Q8. The current official ggml-org `main` projector is a
 mis-uploaded `qwen3vl_merger` with projection_dim 1024 and must not be used. The old official
 revision `bfcd298762` also works, but Unsloth is the consistent source.
+
+The app flips `clip.has_audio_encoder` to false in place on first start (`src/mmproj.rs`), so
+llama.cpp does not load the unused 328 MB audio encoder. The file keeps its audio tensors on
+disk; only loading is skipped. `scripts/fetch-models.sh` accepts both the original and the
+patched hash above.

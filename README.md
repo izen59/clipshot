@@ -107,6 +107,11 @@ The Vulkan build uses the GPU by default (`-ngl all`) and keeps the CPU backend 
 On this machine it selects the discrete AMD GPU; on a machine with no DRM render node clipshot
 passes `-ngl 0` so the CPU is used.
 
+On first start clipshot flips `clip.has_audio_encoder` in the mmproj to false. We never send
+audio, and the unused audio encoder is ~328 MB of the 555 MB projector; skipping it saves about
+0.4 GB of VRAM without changing image embeddings. There is no separate video encoder: video is
+sampled into images and uses the vision encoder.
+
 ## Install
 
 ```bash

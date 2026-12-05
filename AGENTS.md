@@ -177,6 +177,10 @@ Never move large images through JSON; D-Bus `ay` is fine.
 - Do not switch `scripts/fetch-llama.sh` back to `llama-...-ubuntu-x64.tar.gz`; that archive is
   CPU-only. The pinned Vulkan archive (`147b0ea4…`) includes the CPU backend, so it is safe on
   machines without a GPU.
+- The app flips `clip.has_audio_encoder` to false in the mmproj once (`src/mmproj.rs`). Do not
+  remove this: the unused audio encoder costs ~328 MB of weights / ~0.4 GB VRAM. The patched
+  file hash is `6fa5d091…`; `fetch-models.sh` accepts both the Unsloth original and that
+  patched hash. Video has no separate encoder, so there is nothing to disable for video.
 - The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
   manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
   their self-write suppression.
