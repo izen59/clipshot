@@ -401,12 +401,14 @@ actions are on-demand previews, and captions use separate `captions`/`caption_ve
 extra weighted RRF lists; OCR text and item vectors are never replaced. Captions stay opt-in,
 low-weight and clearable.
 
-**Findings (14 fixtures, target GPU):** code, Markdown tables/documents/UI, LaTeX, receipt JSON,
-and read-text are strong; read-text recovered rotated text that OCR missed. Search captions are
-usually useful, but sometimes transcribe instead of describe. Descriptions are useful but
-sometimes thin. CSV ignores quoting for thousands separators and invents chart values;
-translation is unreliable even for short French/German phrases. Warm latency is ~0.2–3.0 s and
-the child uses ~1.2 GB VRAM; the first request includes server start/model load.
+**Findings (target GPU; synthetic fixtures, real screenshots and handwriting):** code, Markdown
+tables/documents/UI, LaTeX, receipt JSON, and read-text are strong; read-text recovered rotated
+text that OCR missed and transcribed a full page of cursive handwriting with one substantive word
+error, where OCR produced dozens. Search captions are usually useful, but sometimes transcribe
+instead of describe. Descriptions are useful but sometimes thin. CSV ignores quoting for thousands
+separators and invents chart values; translation is unreliable even for short French/German
+phrases. Warm latency is ~0.2–3.0 s and the child uses ~1.2 GB VRAM; the first request includes
+server start/model load.
 
 **Consequences:** Candidate product actions are Markdown, code, LaTeX, JSON, read text, describe
 and opt-in search captions. CSV and translation stay probe-only until re-tested. The VLM remains

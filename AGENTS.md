@@ -269,11 +269,11 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   token limits, and `-ngl all` when a DRM render node exists. It must never write OCR text,
   item vectors, the FTS triggers or `captions` from the core path. Phase 1 is the probe only;
   no product UI or search index is wired to it.
-- Probe findings on the target machine (14 fixtures): code, Markdown (tables/documents/UI),
-  LaTeX, receipt JSON and read-text (including rotated text OCR missed) are strong; CSV mangles
-  thousands separators and chart values, and translation of short French/German phrases is
-  unreliable. Descriptions are useful but sometimes thin; search captions are mostly useful but
-  can transcribe instead of describe. Do not wire CSV or translation into the manager without
+- Probe findings on the target machine: code, Markdown (tables/documents/UI/handwriting), LaTeX,
+  receipt JSON and read-text (including rotated text OCR missed) are strong; CSV mangles thousands
+  separators and chart values, and translation of short French/German phrases is unreliable.
+  Descriptions are useful but sometimes thin; search captions are mostly useful but can
+  transcribe instead of describe. Do not wire CSV or translation into the manager without
   re-testing.
 - Hotkey editing goes through the extension's GSettings: `GetHotkeys`/`SetHotkey`/`ResetHotkey`
   on `org.clipshot.Shell`, not a second schema copy in the app. `PauseHotkeys(true)` must wrap a

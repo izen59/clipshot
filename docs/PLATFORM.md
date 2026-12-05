@@ -307,7 +307,9 @@ about 1 s of server start/model load; the child uses ~1.2 GB VRAM. The server lo
 
 Translation of short French/German phrases is unreliable, and CSV output ignores quoting for
 thousands separators and invents chart values. See ADR-025; do not treat those two as
-product-ready.
+product-ready. On a 1080×1440 cursive handwriting page, read-text took ~3.0 s and made one
+substantive word error (`rouse` → `reuse`), while OCR produced dozens; Markdown also preserved
+the title and paragraph breaks.
 
 ## Screenshot feedback
 

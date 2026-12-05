@@ -464,7 +464,7 @@ Expected:
 - Each image prints the selected action output, elapsed seconds and character count, plus a
   short search caption.
 - A table image yields a correct Markdown table; a code screenshot yields exact code; equations
-  yield LaTeX; a receipt yields JSON; rotated text is transcribed.
+  yield LaTeX; a receipt yields JSON; rotated text and cursive handwriting are transcribed.
 - CSV and translation are expected to be unreliable at 850M (commas split number fields; short
   phrases mistranslate). Do not treat those outputs as product-ready.
 - No VLM output appears in the app or its journal; only the manual probe prints it.
