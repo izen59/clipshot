@@ -124,6 +124,11 @@ echo "--- saved screenshots"
 saved="$(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)"
 echo "$saved file(s)"
 [ "$saved" -ge 2 ] || fail "expected two saved screenshot files"
+while IFS= read -r name; do
+    echo "$name" \
+        | grep -Eq '^clipshot-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(-[0-9]+)?\.png$' \
+        || fail "screenshot filename is not ISO timestamped: $name"
+done < <(find "$TMP/pictures/clipshot" -maxdepth 1 -name '*.png' -printf '%f\n')
 
 echo "--- screenshot feedback preview"
 python3 - "$TMP/feedback-blue.png" "$TMP/feedback-screen.png" <<'PY'

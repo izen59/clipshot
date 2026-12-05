@@ -113,7 +113,8 @@ Only region, window and monitor are exposed in the menu/hotkeys; screen capture 
 D-Bus-only method. The extension writes the PNG to a short-lived file under `$XDG_RUNTIME_DIR`
 (a memory stream did not reliably receive `Shell.Screenshot` output on this build), reads the
 bytes, and deletes the file in a `finally` block before returning `ay`. The app then saves it to
-`~/Pictures/clipshot`.
+`~/Pictures/clipshot` as `clipshot-YYYY-MM-DDTHH:MM:SS.png` in local time, adding a numeric
+suffix if two captures share a second.
 
 Hide the popup/menu first; wait ~150 ms so shell menus are not in the pixels. For window
 capture, use the previously focused window if clipshot's own window is focused.

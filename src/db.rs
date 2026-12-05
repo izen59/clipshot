@@ -136,6 +136,19 @@ impl Db {
         })
     }
 
+    /// Local wall-clock time as `YYYY-MM-DDTHH:MM:SS`, used for screenshot
+    /// filenames. SQLite supplies the platform's local-time conversion, so the
+    /// name matches the user's clock without adding a date crate.
+    pub fn local_timestamp(&self) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime')",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
+    }
+
     fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn
             .lock()
@@ -454,6 +467,21 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_timestamp_is_iso_seconds() {
+        let db = Db::open_in_memory().unwrap();
+        let stamp = db.local_timestamp().unwrap();
+        assert_eq!(stamp.len(), 19, "{stamp}");
+        for (index, byte) in stamp.bytes().enumerate() {
+            match index {
+                4 | 7 => assert_eq!(byte, b'-', "{stamp}"),
+                10 => assert_eq!(byte, b'T', "{stamp}"),
+                13 | 16 => assert_eq!(byte, b':', "{stamp}"),
+                _ => assert!(byte.is_ascii_digit(), "{stamp}"),
+            }
+        }
+    }
 
     #[test]
     fn inserts_and_dedupes_text() {

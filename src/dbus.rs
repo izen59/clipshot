@@ -254,9 +254,12 @@ impl AppHandle {
         let (width, height) = image::load_from_memory(&bytes)
             .map(|image| (image.width(), image.height()))
             .unwrap_or((0, 0));
-        let sha256 = crate::db::sha256_hex(&bytes);
+        let timestamp = self
+            .db
+            .local_timestamp()
+            .unwrap_or_else(|| "unknown-time".to_owned());
 
-        let saved = save_screenshot(&self.paths, &bytes, &sha256);
+        let saved = save_screenshot(&self.paths, &bytes, &timestamp);
         let saved_text = match &saved {
             Ok(path) => format!("saved to {}", path.display()),
             Err(error) => format!("not saved: {error}"),
@@ -613,24 +616,39 @@ fn finish_embedding_task(db: &Db, handle: &AppHandle, id: i64, state: EmbeddingS
 fn save_screenshot(
     paths: &Paths,
     bytes: &[u8],
-    sha256: &str,
+    timestamp: &str,
 ) -> anyhow::Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let dir = paths.screenshots_dir();
     std::fs::create_dir_all(&dir)?;
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
 
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let path = dir.join(format!(
-        "clipshot-{ms}-{}.png",
-        &sha256[..8.min(sha256.len())]
-    ));
-    std::fs::write(&path, bytes)?;
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    // Keep the ISO timestamp; add a counter only if two captures share a second.
+    // `create_new` makes the collision check atomic.
+    let mut path = dir.join(format!("clipshot-{timestamp}.png"));
+    let mut counter = 2;
+    let mut file = loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => break file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = dir.join(format!("clipshot-{timestamp}-{counter}.png"));
+                counter += 1;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+
+    if let Err(error) = file.write_all(bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(error.into());
+    }
     Ok(path)
 }
 

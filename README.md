@@ -167,7 +167,9 @@ exposes the three screenshot actions, OCR, History, Pause and Quit. Quit stops t
 app and removes the panel button/hotkeys; starting clipshot again from the app grid, dash, or
 service brings them back. Screenshot actions only save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
-The clipboard manager sees the new clipboard owner, pulls the image, keeps its own independent
+Screenshots are named `clipshot-YYYY-MM-DDTHH:MM:SS.png` in local time; a numeric suffix is
+added when two captures share a second. The clipboard manager sees the new clipboard owner,
+pulls the image, keeps its own independent
 byte-for-byte copy under `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (original format), and
 creates the history entry. This applies to any copied image, not just clipshot screenshots.
 Screenshots are therefore stored twice — once in Pictures, once in the manager — which is

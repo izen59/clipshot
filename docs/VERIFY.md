@@ -264,7 +264,8 @@ Capture checks:
    - the system screenshot sound plays;
    - a small preview of the captured image appears bottom-right and fades after ~2.5 s;
    - the clipboard contains `image/png` (paste the image into a document);
-   - a PNG appears in `~/Pictures/clipshot`;
+   - a PNG appears in `~/Pictures/clipshot`, named `clipshot-YYYY-MM-DDTHH:MM:SS.png` in
+     local time (a `-N` suffix means two captures shared the same second);
    - only after the clipboard notification, a new image item appears with a thumbnail and a
      manager-owned path under `~/.local/share/clipshot/images`, showing `[image]` — the OCR
      text is stored for search but must not be visible;
