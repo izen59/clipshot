@@ -282,8 +282,7 @@ starts normally with the window visible if the service is not running.
 
 **Consequences:** The dash, app grid, window and panel button use one stable identity. Clicking
 the app icon opens the same history window without a second resident process. The app grid
-shows the big transparent clipboard rather than a small glyph on a tile. The original assets
-stay in `assets/`; the installed square PNGs and symbolic panel glyph are derived there and
-installed by `scripts/install.sh`. Renaming the app ID, icon name or desktop file requires
-updating all of them together. Replacing the panel icon changes `extension.js` and therefore
-needs one logout/login on Wayland.
+shows the big transparent clipboard rather than a small glyph on a tile. The checked-in icon
+files live in `assets/` and are installed by `scripts/install.sh`. Renaming the app ID, icon
+name or desktop file requires updating all of them together. Replacing the panel icon changes
+`extension.js` and therefore needs one logout/login on Wayland.

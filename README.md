@@ -146,7 +146,7 @@ clipshot --doctor
 
 The app-grid and dash icon is the big transparent `org.clipshot.App` PNG; clicking it runs
 `clipshot --show` and presents the same window. The panel button uses the symbolic clipboard
-icon. The icon sources are in `assets/`.
+icon. The installed icon files are in `assets/`.
 
 All three GNOME screenshot shortcuts are cleared: `Print` (screenshot UI), `Shift+Print` (full
 screenshot) and `Alt+Print` (window screenshot). Restoring them will take those keys back from
@@ -209,7 +209,7 @@ matches appear first, then the hybrid embedding ranking updates the list when it
 - `docs/VERIFY.md` — stage-by-stage manual verification.
 - `docs/SECURITY.md` — secrets, permissions and failure modes.
 - `models/README.md` — model files, sizes, hashes and provenance.
-- `assets/README.md` — icon sources and the installed square icon variants.
+- `assets/README.md` — installed icon variants and how they are used.
 
 ## Scope
 

@@ -262,7 +262,7 @@ image at all.
   the `org.clipshot.App-symbolic.svg` panel glyph, and `org.clipshot.App.desktop` into the
   user's hicolor/applications directories. A full-color scalable `org.clipshot.App.svg` is not
   installed: GNOME prefers it at app-grid sizes, and the old one produced a small clipboard
-  inside a dark tile. The source assets live in `assets/`.
+  inside a dark tile. The installed icon files live in `assets/`.
 
 ## Fail-soft matrix
 

@@ -71,7 +71,7 @@ extension/        GJS shell extension: hotkeys, selector, clipboard, capture, fe
 extension/schemas/org.clipshot.keys.gschema.xml   keybindings + paste mode
 scripts/          fetch-models, fetch-llama, install, dev-nested, dev-nested-paste
 packaging/        clipshot.service, org.clipshot.App.desktop.in
-assets/           icon sources and installed square icon variants; see assets/README.md
+assets/           installed icon variants; see assets/README.md
 docs/             architecture, decisions, platform, verify, security
 ```
 
