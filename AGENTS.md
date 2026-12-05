@@ -134,7 +134,7 @@ required for the real session to load changed extension code.
 | S5 | VLM image actions and caption search | implemented; nested action menu, preview, caption worker and caption-only search pass; real-session checks pending |
 | S6 | interactive image preview: zoom/pan, copy, crop, Save As | implemented; nested zoom/pan/crop/copy/save and VLM-back checks pass |
 | H1 | hardening sweep: ingest serialization, atomic images, caption cursors/epoch, debounced search, shared server lifecycle | 1.6.2; core tests, clippy, release build and nested harness pass |
-| H2 | private-filter Settings, excluded-app editor, OCR row/More Info visibility | 1.7.0; core tests, clippy and nested settings/OCR probes pass |
+| H2 | private-filter Settings, excluded-app editor, OCR row/More Info visibility | 1.7.1; core tests, clippy and nested settings/OCR probes pass |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +

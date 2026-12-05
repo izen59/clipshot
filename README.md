@@ -190,9 +190,9 @@ clipshot --version
   applications (comma-separated WM class substrings), API keys, PEM private-key blocks, JWTs,
   password-style assignments and card numbers can each be enabled independently. Text/image size
   limits always apply. Additional custom regexes can be added to `config.json`.
-- Image OCR is used for keyword and semantic search, shown as a truncated preview in image rows,
-  and shown in full on **More Info** with a copy action. The outward D-Bus `Search` method still
-  returns `[image]` for image rows.
+- Image OCR is used for keyword and semantic search, shown as a truncated preview (at most five
+  lines) in image rows, and shown in full on **More Info** with a copy action. The outward D-Bus
+  `Search` method still returns `[image]` for image rows.
 - **Everything is local at runtime.** History, manager-owned images, OCR text and captions are
   stored on this machine; search queries are processed locally using local model files. The only
   runtime network call is to the local llama-server on `127.0.0.1`; clipshot does not send data

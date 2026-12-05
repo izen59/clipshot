@@ -172,8 +172,9 @@ described in ADR-004. Do not paper over it with delays.
 
 1. `Super+Shift+V`: the search field is focused and the first row is selected.
 2. Type a word that only appears in a screenshot's OCR text (e.g. `port`). The image row appears
-   with a truncated OCR preview; More Info shows the full text with a copy button. Keyword results
-   update immediately; semantic results may replace them after a short typing pause.
+   with a truncated OCR preview (five lines maximum); More Info shows the full text with a copy
+   button. Keyword results update immediately; semantic results may replace them after a short
+   typing pause.
 3. Click All, Text, Images and Pinned. Images shows only thumbnails; Pinned shows pinned rows;
    Text shows only text rows.
 4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page. A

@@ -17,6 +17,10 @@ use clipshot::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
 use clipshot::vlm::ImageAction;
 
 const LIMIT: u32 = 100;
+const IMAGE_ROW_PREVIEW_LINES: i32 = 5;
+const IMAGE_ROW_PREVIEW_CHARS: usize = 320;
+const TEXT_ROW_PREVIEW_LINES: i32 = 2;
+const TEXT_ROW_PREVIEW_CHARS: usize = 600;
 
 const VLM_ACTIONS: [(&str, &str, ImageAction); 6] = [
     ("vlm-markdown", "Copy as Markdown", ImageAction::Markdown),
@@ -1262,10 +1266,25 @@ impl Ui {
         body.set_hexpand(true);
         body.set_valign(gtk::Align::Center);
 
-        let title = gtk::Label::new(Some(&preview_text(&item.row_text())));
+        let image = item.kind == "image";
+        let preview_lines = if image {
+            IMAGE_ROW_PREVIEW_LINES
+        } else {
+            TEXT_ROW_PREVIEW_LINES
+        };
+        let preview_chars = if image {
+            IMAGE_ROW_PREVIEW_CHARS
+        } else {
+            TEXT_ROW_PREVIEW_CHARS
+        };
+        let title = gtk::Label::new(Some(&preview_text(
+            &item.row_text(),
+            preview_lines as usize,
+            preview_chars,
+        )));
         title.set_xalign(0.0);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        title.set_lines(2);
+        title.set_lines(preview_lines);
         title.set_wrap(true);
         title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         title.add_css_class("clipshot-row-title");
@@ -4413,12 +4432,49 @@ fn type_icon(name: &str) -> gtk::Box {
     wrapper
 }
 
-fn preview_text(text: &str) -> String {
+fn preview_text(text: &str, max_lines: usize, max_chars: usize) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return "[empty]".to_owned();
     }
-    truncate(trimmed, 600)
+
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut truncated = lines.len() > max_lines;
+
+    for (index, line) in lines.iter().take(max_lines).enumerate() {
+        if index > 0 {
+            if used >= max_chars {
+                truncated = true;
+                break;
+            }
+            out.push('\n');
+            used += 1;
+        }
+        let mut hit_cap = false;
+        for ch in line.trim().chars() {
+            if used >= max_chars {
+                hit_cap = true;
+                break;
+            }
+            out.push(ch);
+            used += 1;
+        }
+        if hit_cap {
+            truncated = true;
+            break;
+        }
+    }
+
+    if truncated {
+        out.push('…');
+    }
+    if out.is_empty() {
+        "[empty]".to_owned()
+    } else {
+        out
+    }
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -4521,5 +4577,35 @@ fn install_css() {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_text;
+
+    #[test]
+    fn preview_text_caps_explicit_lines() {
+        let text = (1..=10)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let preview = preview_text(&text, 5, 320);
+        assert_eq!(preview.lines().count(), 5);
+        assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn preview_text_caps_characters() {
+        let text = "a".repeat(1000);
+        let preview = preview_text(&text, 5, 20);
+        assert_eq!(preview.chars().count(), 21);
+        assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn preview_text_does_not_add_an_ellipsis_when_nothing_is_cut() {
+        assert_eq!(preview_text("short text", 5, 320), "short text");
+        assert_eq!(preview_text("", 5, 320), "[empty]");
     }
 }

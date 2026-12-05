@@ -514,10 +514,11 @@ made image rows look identical (`[image]`) and forced users to open an image or 
 Copy action to see what text was recognized. The same OCR is already used for search (and as the
 embedding fallback when the image projector is unavailable).
 
-**Decision:** Image rows show a truncated OCR preview through `Item::row_text`, falling back to
-`[image]` when no text was recognized. More Info shows the full OCR text in a selectable row with
-a copy button. The explicit **Copy text (OCR)** row action remains. The outward `Search` D-Bus
-method keeps returning `[image]` for image rows, and OCR text is never written to logs.
+**Decision:** Image rows show a truncated OCR preview (at most five lines and a small character
+cap), falling back to `[image]` when no text was recognized. More Info shows the full OCR text in
+a selectable row with a copy button. The explicit **Copy text (OCR)** row action remains. The
+outward `Search` D-Bus method keeps returning `[image]` for image rows, and OCR text is never
+written to logs.
 
 **Consequences:** Recognized text is visible at screen-reading time, like copied text rows, but
 not exposed through the Search API or journal. Rows stay compact because they reuse the normal
