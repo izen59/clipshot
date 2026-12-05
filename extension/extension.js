@@ -9,7 +9,6 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
-import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -996,32 +995,17 @@ class ClipshotIndicator extends PanelMenu.Button {
   }
 
   _showHistory() {
-    this._closeMenus();
     this._extension._clipboardService?.rememberFocus();
     this._callApp('ShowHistory');
   }
 
   _capture(method) {
-    // A region selection works over an open panel menu and should not close
-    // it; window/monitor captures would include the menu, so close it first.
-    if (method !== 'Capture')
-      this._closeMenus();
     // Interactive selection can take a while; do not use the short default.
     this._callApp(method, null, 120_000);
   }
 
   _ocr() {
-    // OCR may target text inside quick settings or the notification popover.
-    // Keep the menu open; the region selector runs above it.
     this._callApp('OcrRegion', null, 120_000);
-  }
-
-  _closeMenus() {
-    // Window/monitor captures and the manager window need the menu gone:
-    // its modal grab and pixels would otherwise interfere.
-    const menu = Main.panel.menuManager?.activeMenu;
-    if (menu?.isOpen)
-      menu.close(BoxPointer.PopupAnimation.NONE);
   }
 
   _callApp(method, params = null, timeout = 5_000) {

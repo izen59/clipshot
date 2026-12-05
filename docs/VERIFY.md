@@ -332,12 +332,13 @@ W/F/M/O shortcut. Pause recording is only in the manager window header.
 
 Hotkeys with a menu open: open quick settings, the notification list, or an app-indicator menu
 and press `Super+Shift+V`, `Super+Shift+T` and `Print`. Each shortcut must still fire while the
-menu/popover is open. For `Super+Shift+V`, the menu must close and the manager window must take
-focus. For `Print` and `Super+Shift+T`, the menu must stay open behind the selector and must still
-be open after selection; a region screenshot must contain the menu pixels and OCR must read text
-inside it. Window/monitor captures still close the menu first. GNOME sets the action mode to
-`Shell.ActionMode.POPUP` for those menus; omitting `POPUP` from the keybinding registration
-makes every clipshot hotkey silently dead until the menu closes.
+menu/popover is open. For all three, the menu must stay open. `Print`/`Super+Shift+T` draw the
+selector above it and leave it open afterward; a region screenshot must contain the menu pixels
+and OCR must read text inside it. `Super+Shift+V` presents the manager behind the menu; the
+manager may stay unfocused until the menu is dismissed, then it must focus. Window/monitor
+captures also leave the menu open, and monitor/screen output includes it. GNOME sets the action
+mode to `Shell.ActionMode.POPUP` for those menus; omitting `POPUP` from the keybinding
+registration makes every clipshot hotkey silently dead until the menu closes.
 
 Quit lifecycle: with the panel button visible, choose Quit. The resident app must exit
 (`busctl --user list | grep org.clipshot.App` returns nothing) and the panel button must
@@ -380,7 +381,8 @@ Capture checks:
    - with no readable text in the region, nothing is copied and no sound plays.
 4. Screenshot window: focus a text window, `Shift+Print`; the saved PNG is the window, not
    the desktop; the thumbnail/preview matches.
-5. Screenshot monitor: `Alt+Print`; the saved PNG matches the current monitor.
+5. Screenshot monitor: with quick settings open, `Alt+Print`; the saved PNG matches the current
+   monitor and contains the menu. The menu must still be open afterward.
 6. Clipboard manager: `Super+Shift+V` opens the manager.
 7. Disable the extension, restart the app, try region capture. Expected: capture returns an
    error (`capture cancelled or empty`/D-Bus failure); there is no portal fallback yet.

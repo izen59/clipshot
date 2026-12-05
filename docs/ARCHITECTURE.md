@@ -146,10 +146,11 @@ The region selector is a full-stage modal widget. While dragging, a right-click 
 current `_start`/`_last`, hides the rubber band and keeps the selector open so the next left
 drag starts a fresh region; Escape cancels the selector.
 
-The selector stacks above an open panel menu instead of closing it. Region screenshots and OCR
-therefore keep quick settings, the notification list or the clipshot menu visible behind the dim
-overlay; the menu is still open after selection and its pixels are part of the capture. Window and
-monitor captures close the menu first so it is not included.
+The selector stacks above an open panel menu instead of closing it. No capture mode closes the
+menu: region screenshots and OCR keep quick settings, the notification list or the clipshot menu
+visible behind the dim overlay and still open after selection; window and monitor captures leave
+it in place, so monitor output includes it. The manager also leaves the menu open and may present
+behind it until the menu is dismissed.
 
 Clipboard manager:
 `owner-changed` → `NotifyClipboardChanged` → `GetClipboardFormats`/`GetClipboardData` → text or

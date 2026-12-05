@@ -105,17 +105,20 @@ Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
 top-bar menu, notification/control-center popover or app-indicator menu is open. Without it,
 every clipshot hotkey silently stops working until the menu is closed.
 
-Capture modes differ on purpose:
+All capture actions and the manager leave active panel menus alone:
 
-- **Screenshot region and OCR region** leave the active panel menu open. The selector is a
-  higher modal grab, runs above the menu, and the menu remains open after the selection.
-  Screenshots therefore include the menu pixels, and OCR can target text inside quick settings or
-  the notification list. Verified in the nested shell with both quick settings and the
-  notification/date menu open: selector and menu coexist, the menu survives both actions, and the
-  captured PNG contains the menu text.
-- **Screenshot window/monitor and the clipboard manager** close
-  `Main.panel.menuManager.activeMenu` first, because the menu's pixels or modal grab would
-  interfere with that action.
+- **Screenshot region and OCR region**: the selector is a higher modal grab, runs above the
+  menu, and the menu remains open after selection. Screenshots include the menu pixels, and OCR
+  can target text inside quick settings or the notification list.
+- **Screenshot window/monitor/screen**: the menu is not closed. Monitor/screen output includes
+  it; window capture still captures only the focused window.
+- **Clipboard manager**: menu presentation does not close the menu. The menu keeps the shell's
+  modal grab, so the manager window can appear without keyboard focus until the user dismisses
+  the menu (click elsewhere or press Escape); it then receives focus normally.
+
+Verified in the nested shell with both quick settings and the notification/date menu open:
+selector and menu coexist, the menu survives region/OCR and monitor capture, the captured PNG
+contains the menu text, and the manager focuses after the menu is dismissed.
 
 Default shortcuts: `Print` (region), `Shift+Print` (window), `Alt+Print` (monitor),
 `Super+Shift+T` (OCR), `Super+Shift+V` (clipboard manager). `Super+V` is already the message tray.

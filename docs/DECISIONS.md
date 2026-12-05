@@ -562,20 +562,21 @@ adding a preview window or a second notification path. A session without audio f
 the existing screenshot sound. Because this changes `extension.js`, the real session needs one
 logout/login to load the new method.
 
-## ADR-032 — Region capture keeps open panel menus
+## ADR-032 — Capture and manager actions keep panel menus open
 
 **Context:** The extension closed `Main.panel.menuManager.activeMenu` before every capture and
-before opening the manager. That was needed for window/monitor captures and manager focus, but it
-also removed quick settings and the notification list from region screenshots and OCR. Users who
-opened a menu to capture or read it lost it the moment they pressed the hotkey.
+before opening the manager. That removed quick settings and the notification list from region
+screenshots and OCR. It also stopped users from intentionally capturing a menu with window,
+monitor or screen capture and contradicted the manager's job of leaving the desktop unchanged.
 
-**Decision:** Region screenshot and OCR no longer close the active panel menu. The selector's
-modal grab stacks above the menu's grab, the dim overlay covers it, and the menu is still open
-after selection. The screen pixels captured by `screenshot_area` therefore include the menu, so
-OCR can read it. Window/monitor captures and the clipboard manager keep the old close-first
-behavior.
+**Decision:** No capture action and no manager presentation closes an active panel menu. Region
+screenshots and OCR stack their selector above the menu and leave it open. Window/monitor/screen
+captures leave it open too; monitor and screen output include its pixels. The manager window is
+presented without dismissing the menu. Because the menu keeps the shell's modal grab, the manager
+can stay unfocused until the user dismisses the menu, at which point it receives focus.
 
-**Consequences:** Quick settings and notification content can be screenshotted or OCR'd directly.
-The region selector now has one more actor beneath it, but input still goes to the top grab; the
-nested shell confirms two stacked modals and a clean return to one after selection. Tests must
-distinguish the region/OCR path from window/monitor/manager, which still need menus closed.
+**Consequences:** Users can screenshot or OCR menus deliberately. The region selector has one more
+actor beneath it, but input still goes to the top grab; the nested shell confirms two stacked
+modals and a clean return to one after selection. Menu-open captures include the menu text
+(verified with quick settings and the notification/date menu), and the manager focuses after the
+menu closes. Do not reintroduce an unconditional or per-mode menu close.

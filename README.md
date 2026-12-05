@@ -131,8 +131,10 @@ and clears clipshot's conflicting screenshot keys.
 Screenshot actions save a PNG to `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and
 put it on the clipboard. The clipboard manager then creates the history row. In the region
 selector, right-clicking during a drag discards that rectangle and lets you draw again; Escape
-cancels. An open top-bar menu (quick settings, notifications or the clipshot menu) stays visible
-behind the selector and remains open afterward, so region screenshots and OCR can target it.
+cancels. An open top-bar menu (quick settings, notifications or the clipshot menu) is left open
+for every capture action and for the manager. Region, window and monitor screenshots can therefore
+include it, and OCR can read it. The manager may stay behind the menu until the menu is dismissed.
+
 
 OCR region copies the recognized text and creates a text-only history entry. It never saves an
 image. A short confirmation sound plays only once the text has been recognized, stored and put on

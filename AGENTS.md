@@ -136,13 +136,13 @@ required for the real session to load changed extension code.
 | H1 | hardening sweep: ingest serialization, atomic images, caption cursors/epoch, debounced search, shared server lifecycle | 1.6.2; core tests, clippy, release build and nested harness pass |
 | H2 | private-filter Settings, excluded-app editor, OCR row/More Info visibility | 1.7.1; core tests, clippy and nested settings/OCR probes pass |
 | H3 | OCR completion confirmation sound | 1.7.2; core tests, clippy and GUI build pass; real-session sound check pending |
-| H4 | region capture/OCR keeps open panel menus | 1.7.3; nested selector, menu-state and captured-text probes pass |
+| H4 | all capture modes and the manager keep open panel menus | 1.7.4; nested selector, monitor, menu-state, captured-text and manager-focus probes pass |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
-preview, an OCR completion sound, region capture and OCR over open panel menus, right-click
-retry in the region selector, a capped image history (500 / 2 GiB), the manager window with
-debounced hybrid search, cached thumbnails, All/Text/Images/Pinned filters, row actions,
+preview, an OCR completion sound, capture and manager actions that leave open panel menus alone,
+right-click retry in the region selector, a capped image history (500 / 2 GiB), the manager window
+with debounced hybrid search, cached thumbnails, All/Text/Images/Pinned filters, row actions,
 Ctrl/Shift multi-select with a batch bar and context menu, in-window text/image previews with
 zoom, pan, copy-image, crop and Save As, a pause banner, a Settings page with database
 health/maintenance, embedding-server controls, a hotkey editor and optional image understanding
@@ -362,10 +362,11 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
   open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until
   the menu closes.
-- Region screenshot and OCR must **not** call `_closeMenus()`. The selector's modal grab stacks
-  above the panel menu, the menu stays visible beneath the dim overlay, and it must still be open
-  after selection. Window/monitor capture and the manager do close the menu first, because its
-  pixels or grab would interfere. Do not "simplify" this back to one unconditional close.
+- No capture action or manager presentation may close `Main.panel.menuManager.activeMenu`. Users
+  may intentionally screenshot or OCR a menu, and the manager must not override that choice.
+  Region/window/monitor captures leave it open (monitor output includes it); the manager presents
+  behind it and can stay unfocused until the menu is dismissed, then receives focus. Do not
+  reintroduce `_closeMenus()`.
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.
