@@ -258,10 +258,11 @@ image at all.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
   --show` (and the desktop entry) activates the resident instance through `ShowHistory`.
 - The GTK application ID, window icon name, desktop file and Wayland WM class are all
-  `org.clipshot.App`. `scripts/install.sh` installs `org.clipshot.App.svg` (scalable),
-  `org.clipshot.App-symbolic.svg` (panel), `256x256` and `512x512` PNGs into the user's
-  hicolor theme, plus `org.clipshot.App.desktop`. The source assets live in `assets/`; the
-  panel uses the symbolic clipboard outline, while the dock/app grid use the full-color icons.
+  `org.clipshot.App`. `scripts/install.sh` installs `256x256` and `512x512` full-color PNGs,
+  the `org.clipshot.App-symbolic.svg` panel glyph, and `org.clipshot.App.desktop` into the
+  user's hicolor/applications directories. A full-color scalable `org.clipshot.App.svg` is not
+  installed: GNOME prefers it at app-grid sizes, and the old one produced a small clipboard
+  inside a dark tile. The source assets live in `assets/`.
 
 ## Fail-soft matrix
 

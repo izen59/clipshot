@@ -272,16 +272,18 @@ line-art logo as PNG and SVG.
 
 **Decision:** Install the app as `org.clipshot.App` everywhere: GTK application ID, window icon
 name, desktop file `org.clipshot.App.desktop`, `StartupWMClass`, and icon theme name. Install
-the full-color scalable/raster icons plus a symbolic clipboard for the panel; the panel button
-uses `org.clipshot.App-symbolic` so it inherits the shell foreground color. The app-grid PNGs
-are derived from the owner's black clipboard source, and the scalable taskbar icon keeps the
-white-line-on-dark treatment. The desktop entry runs `clipshot --show`, which calls
-`ShowHistory` on the resident process over D-Bus and exits, or starts normally with the window
-visible if the service is not running.
+the full-color app icon as 256/512 PNGs plus a symbolic clipboard for the panel; the panel
+button uses `org.clipshot.App-symbolic` so it inherits the shell foreground color. Do **not**
+install a full-color scalable `org.clipshot.App.svg`: GNOME prefers it at app-grid sizes, and
+the old one produced a small clipboard inside a dark tile. The PNGs use the owner's black
+clipboard source, fill the icon height and keep the outside transparent. The desktop entry runs
+`clipshot --show`, which calls `ShowHistory` on the resident process over D-Bus and exits, or
+starts normally with the window visible if the service is not running.
 
 **Consequences:** The dash, app grid, window and panel button use one stable identity. Clicking
-the app icon opens the same history window without a second resident process. The original
-assets stay in `assets/`; the installed square, symbolic and background variants are derived
-there and installed by `scripts/install.sh`. Renaming the app ID, icon name or desktop file
-requires updating all of them together. Replacing the panel icon changes `extension.js` and
-therefore needs one logout/login on Wayland.
+the app icon opens the same history window without a second resident process. The app grid
+shows the big transparent clipboard rather than a small glyph on a tile. The original assets
+stay in `assets/`; the installed square PNGs and symbolic panel glyph are derived there and
+installed by `scripts/install.sh`. Renaming the app ID, icon name or desktop file requires
+updating all of them together. Replacing the panel icon changes `extension.js` and therefore
+needs one logout/login on Wayland.

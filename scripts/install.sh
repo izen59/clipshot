@@ -28,10 +28,12 @@ echo "build   release binary with GUI"
 install -Dm755 "$ROOT/target/release/clipshot" "$BIN_DIR/clipshot"
 
 echo "install icons and desktop entry"
-install -d "$ICON_DIR/scalable/apps" "$ICON_DIR/symbolic/apps" \
-  "$ICON_DIR/256x256/apps" "$ICON_DIR/512x512/apps" "$APP_DIR"
-install -m644 "$ROOT/assets/org.clipshot.App.svg" \
-  "$ICON_DIR/scalable/apps/org.clipshot.App.svg"
+install -d "$ICON_DIR/symbolic/apps" "$ICON_DIR/256x256/apps" \
+  "$ICON_DIR/512x512/apps" "$APP_DIR"
+# GNOME prefers a scalable full-color icon at app-grid sizes; the old one
+# produced a small clipboard on a dark tile, so the full-color app icon is
+# raster-only and the scalable icon is the symbolic panel glyph.
+rm -f "$ICON_DIR/scalable/apps/org.clipshot.App.svg"
 install -m644 "$ROOT/assets/org.clipshot.App-symbolic.svg" \
   "$ICON_DIR/symbolic/apps/org.clipshot.App-symbolic.svg"
 install -m644 "$ROOT/assets/org.clipshot.App.png" \
@@ -83,7 +85,6 @@ cat <<EOF
 
 Installed:
   binary     $BIN_DIR/clipshot
-  icon       $ICON_DIR/scalable/apps/org.clipshot.App.svg
   icon       $ICON_DIR/symbolic/apps/org.clipshot.App-symbolic.svg
   icon       $ICON_DIR/256x256/apps/org.clipshot.App.png
   icon       $ICON_DIR/512x512/apps/org.clipshot.App.png

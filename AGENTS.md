@@ -217,9 +217,12 @@ Never move large images through JSON; D-Bus `ay` is fine.
   `Unknown option --hidden`.
 - The GTK app ID, window icon name, desktop file name and Wayland WM class are all
   `org.clipshot.App`. If the dash icon or association breaks, check
-  `~/.local/share/applications/org.clipshot.App.desktop` (`Icon=org.clipshot.App`) and both
+  `~/.local/share/applications/org.clipshot.App.desktop` (`Icon=org.clipshot.App`) and the
   installed hicolor icons. `clipshot --show` activates the resident app; do not rename one of
   these identities without updating the others.
+- Do not install a full-color scalable `org.clipshot.App.svg`. GNOME prefers it at app-grid
+  sizes; the old one produced a small clipboard inside a dark tile. The full-color icon is
+  raster-only (256/512 PNGs) and the scalable icon is the symbolic panel glyph.
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.
