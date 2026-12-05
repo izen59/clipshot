@@ -19,12 +19,13 @@ allows. The extension is not a second app: no storage, no models, no UI window.
 **Context:** The brief proposed 500 ms polling, which makes <100 ms ingest impossible. GNOME
 Clipboard History and CopyQ both use `global.display.get_selection().connect('owner-changed')`.
 
-**Decision:** Event-driven detection. The extension notifies the app; the app pulls. A pull
-when the popup opens is the safety net for XWayland/same-source edges.
+**Decision:** Event-driven detection. The extension notifies the app; the app pulls. There is
+currently no polling or popup-open refresh fallback.
 
 **Consequences:** Instant detection, no idle wakeups. `owner-changed` fires when the selection
 source object changes; Wayland creates a new source per copy. If the same source updates in
-place (rare, mostly XWayland), the popup-open refresh catches it.
+place (rare, mostly XWayland), the change may be missed; a popup-open pull would be the future
+safety net.
 
 ## ADR-003 — Capture in the extension; portal fallback deferred
 
@@ -39,9 +40,11 @@ active monitor. Full screen is D-Bus-only with no menu/hotkey. The portal fallba
 design notes; it is not implemented, so capture requires the extension.
 
 **Consequences:** Exact ShareX/Snipping-Tool-style modes and no extra permissions. The
-screenshot tool saves its own PNG to `~/Pictures/clipshot` (an explicit product decision);
-the capture path itself writes no temporary file. Window/monitor capture cannot be reproduced
-by the portal, and without the extension capture reports an error instead of guessing.
+screenshot tool saves its own PNG to `~/Pictures/clipshot` (an explicit product decision).
+The extension uses a short-lived `$XDG_RUNTIME_DIR` file because `Shell.Screenshot` would not
+reliably fill a memory stream; it deletes that file before returning. Window/monitor capture
+cannot be reproduced by the portal, and without the extension capture reports an error instead
+of guessing.
 
 ## ADR-004 — Plain `gtk4-rs` + libadwaita, one window
 

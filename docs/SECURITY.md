@@ -104,7 +104,9 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 
 ## Capture privacy
 
-- Screenshot capture returns raw PNG bytes; the app writes the user-requested file under
+- Screenshot capture returns raw PNG bytes. The extension writes the capture to a short-lived
+  `$XDG_RUNTIME_DIR` file (because `Shell.Screenshot` did not reliably fill a memory stream) and
+  deletes it in a `finally` block. The app writes the user-requested file under
   `$XDG_PICTURES_DIR/clipshot` with `0600` and copies the image to the clipboard.
 - The portal fallback is not implemented. If it is added later, read the returned file URI,
   delete it (`Gio.File::delete`) and do not leave extra portal files in `~/Pictures`.

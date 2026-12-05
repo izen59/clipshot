@@ -89,8 +89,8 @@ extension (45–50).
 
 Mutter emits `owner-changed` when `meta_selection_set_owner` receives a different source
 object. On Wayland each copy creates a new data source, so repeated copies in the same app
-trigger it. XWayland/same-source updates may not; the app refreshes the clipboard when the
-popup opens as a safety net.
+trigger it. XWayland/same-source in-place updates may not trigger it; no popup-open refresh
+fallback is implemented yet.
 
 ## Global hotkeys
 
