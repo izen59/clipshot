@@ -165,7 +165,9 @@ for about 2.4 seconds. In the region selector, right-clicking while you are stil
 left button discards the current rectangle and lets you draw again. The panel icon menu
 exposes the three screenshot actions, OCR, Clipboard Manager and Quit. Quit stops the resident
 app and removes the panel button/hotkeys; starting clipshot again from the app grid, dash, or
-service brings them back. Screenshot actions only save a PNG to
+service brings them back. Hotkeys keep working while a top-bar menu, notification/control-center
+popover, or app-indicator menu is open; clipshot closes the menu before acting. Screenshot
+actions only save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
 Screenshots are named `clipshot-YYYY-MM-DDTHH:MM:SS.png` in local time; a numeric suffix is
 added when two captures share a second. The clipboard manager sees the new clipboard owner,

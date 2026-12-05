@@ -9,6 +9,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -841,17 +842,28 @@ class ClipshotIndicator extends PanelMenu.Button {
   }
 
   _showHistory() {
+    this._closeMenus();
     this._extension._clipboardService?.rememberFocus();
     this._callApp('ShowHistory');
   }
 
   _capture(method) {
+    this._closeMenus();
     // Interactive selection can take a while; do not use the short default.
     this._callApp(method, null, 120_000);
   }
 
   _ocr() {
+    this._closeMenus();
     this._callApp('OcrRegion', null, 120_000);
+  }
+
+  _closeMenus() {
+    // A top-bar/app-indicator menu holds a modal grab in POPUP action mode.
+    // Close it so the manager window can focus and captures do not include it.
+    const menu = Main.panel.menuManager?.activeMenu;
+    if (menu?.isOpen)
+      menu.close(BoxPointer.PopupAnimation.NONE);
   }
 
   _callApp(method, params = null, timeout = 5_000) {
@@ -885,7 +897,9 @@ class ClipshotIndicator extends PanelMenu.Button {
         name,
         this._settings,
         Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
-        Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+        Shell.ActionMode.NORMAL |
+          Shell.ActionMode.OVERVIEW |
+          Shell.ActionMode.POPUP,
         callback
       );
     };

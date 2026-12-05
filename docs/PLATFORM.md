@@ -98,11 +98,18 @@ Verified via the shipped Tiling Assistant extension and `Main.wm.addKeybinding`:
 
 ```js
 Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
-  Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, handler);
+  Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP, handler);
 ```
 
+`POPUP` is required: GNOME Shell sets the action mode to `Shell.ActionMode.POPUP` while a
+top-bar menu, notification/control-center popover or app-indicator menu is open. Without it,
+every clipshot hotkey silently stops working until the menu is closed. The extension also closes
+`Main.panel.menuManager.activeMenu` before acting so the menu's modal grab cannot keep the new
+window (or capture selector) from receiving focus. Verified in the nested shell with quick
+settings, the date/notification menu and the clipshot panel menu open.
+
 Default shortcuts: `Print` (region), `Shift+Print` (window), `Alt+Print` (monitor),
-`Super+Shift+T` (OCR), `Super+Shift+V` (history). `Super+V` is already the message tray.
+`Super+Shift+T` (OCR), `Super+Shift+V` (clipboard manager). `Super+V` is already the message tray.
 GNOME's built-in `show-screenshot-ui` was `Print`, `screenshot` was `Shift+Print`, and
 `screenshot-window` was `Alt+Print`. All three are cleared so the extension can bind
 `Print`, `Shift+Print` and `Alt+Print`:

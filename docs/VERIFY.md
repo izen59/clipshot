@@ -261,6 +261,13 @@ The panel icon menu should show only Screenshot region, Screenshot window, Scree
 OCR region, then Clipboard Manager and Quit. There is no full-screen item, no Pause item and no
 W/F/M/O shortcut. Pause recording is only in the manager window header.
 
+Hotkeys with a menu open: open quick settings, the notification list, or an app-indicator menu
+(clipshot, Steam, 1Password, etc.) and press `Super+Shift+V`, `Super+Shift+T` and `Print`. Each
+shortcut must still fire while the menu/popover is open; the menu must close and the manager
+window (or capture selector) must take focus. GNOME sets the action mode to
+`Shell.ActionMode.POPUP` for those menus; omitting `POPUP` from the keybinding registration
+makes every clipshot hotkey silently dead until the menu closes.
+
 Quit lifecycle: with the panel button visible, choose Quit. The resident app must exit
 (`busctl --user list | grep org.clipshot.App` returns nothing) and the panel button must
 disappear. Start clipshot again from the app grid or dash: the window opens and the panel

@@ -241,6 +241,10 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   its multiple-selection path. The manager's capture-phase click controller flips the property
   per press; do not remove it. Batch Forget must use `Db::forget_many` in one transaction, never
   a loop of single deletes, and batch Copy must include text rows only (never image OCR).
+- Global keybindings must include `Shell.ActionMode.POPUP`. GNOME sets the action mode to
+  `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
+  open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until
+  the menu closes.
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.
