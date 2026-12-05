@@ -186,7 +186,7 @@ OCR region, then History, Pause and Quit. There is no full-screen item and no W/
 
 Capture checks:
 
-1. Screenshot region: `Super+Shift+S`, drag around a paragraph.
+1. Screenshot region: `Print`, drag around a paragraph.
    - the selection overlay appears;
    - the clipboard contains `image/png` (paste the image into a document);
    - a PNG appears in `~/Pictures/clipshot`;

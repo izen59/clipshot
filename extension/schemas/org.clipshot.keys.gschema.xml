@@ -6,7 +6,7 @@
       <summary>Show clipboard history</summary>
     </key>
     <key name="capture-region-hotkey" type="as">
-      <default>['&lt;Super&gt;&lt;Shift&gt;s']</default>
+      <default>['Print']</default>
       <summary>Capture a screen region</summary>
     </key>
     <key name="capture-window-hotkey" type="as">

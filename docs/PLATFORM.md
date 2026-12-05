@@ -99,7 +99,7 @@ Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
   Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, handler);
 ```
 
-Default shortcuts: `Super+Shift+S` (region), `Shift+Print` (window), `Alt+Print` (monitor),
+Default shortcuts: `Print` (region), `Shift+Print` (window), `Alt+Print` (monitor),
 `Super+Shift+T` (OCR), `Super+Shift+V` (history). `Super+V` is already the message tray.
 GNOME's built-in `show-screenshot-ui` was `Print`, `screenshot` was `Shift+Print`, and
 `screenshot-window` was `Alt+Print`. All three are cleared so the extension can use

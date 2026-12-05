@@ -133,7 +133,7 @@ clipshot --doctor
 | Action | Default shortcut |
 |---|---|
 | Clipboard history | `Super+Shift+V` |
-| Screenshot region | `Super+Shift+S` |
+| Screenshot region | `Print` |
 | Screenshot active window | `Shift+Print` |
 | Screenshot active monitor | `Alt+Print` |
 | OCR region | `Super+Shift+T` |
