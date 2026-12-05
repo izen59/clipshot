@@ -803,7 +803,6 @@ class ClipshotIndicator extends PanelMenu.Button {
 
     this._extension = extension;
     this._settings = extension.getSettings();
-    this._paused = false;
     this._keybindingsEnabled = false;
 
     this.add_style_class_name('clipshot-panel-button');
@@ -828,9 +827,7 @@ class ClipshotIndicator extends PanelMenu.Button {
     this._addItem(_('OCR region'), () => this._ocr());
 
     this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-    this._addItem(_('History'), () => this._showHistory());
-
-    this._pauseItem = this._addItem(_('Pause'), () => this._togglePause());
+    this._addItem(_('Clipboard Manager'), () => this._showHistory());
 
     this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     this._addItem(_('Quit'), () => this._callApp('Quit'));
@@ -855,12 +852,6 @@ class ClipshotIndicator extends PanelMenu.Button {
 
   _ocr() {
     this._callApp('OcrRegion', null, 120_000);
-  }
-
-  _togglePause() {
-    this._paused = !this._paused;
-    this._callApp(this._paused ? 'Pause' : 'Resume');
-    this._pauseItem.label.set_text(this._paused ? _('Resume') : _('Pause'));
   }
 
   _callApp(method, params = null, timeout = 5_000) {

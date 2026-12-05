@@ -258,7 +258,8 @@ gsettings get org.gnome.shell.keybindings screenshot-window
 ```
 
 The panel icon menu should show only Screenshot region, Screenshot window, Screenshot monitor,
-OCR region, then History, Pause and Quit. There is no full-screen item and no W/F/M/O shortcut.
+OCR region, then Clipboard Manager and Quit. There is no full-screen item, no Pause item and no
+W/F/M/O shortcut. Pause recording is only in the manager window header.
 
 Quit lifecycle: with the panel button visible, choose Quit. The resident app must exit
 (`busctl --user list | grep org.clipshot.App` returns nothing) and the panel button must
