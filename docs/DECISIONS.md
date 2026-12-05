@@ -251,11 +251,13 @@ progress. Marking every unindexed row with an indefinite spinner would be worse 
 with `EXISTS` in the history queries. `AppHandle` keeps an in-memory `EmbeddingState` map only
 for work that is in flight or failed in this process. `embed_item`/`embed_image_item` send
 `UiCommand::EmbeddingChanged { id, state }` when a task starts and finishes; the UI updates the
-row badge and the footer in place. States are `Indexing`, `Ready` (hidden), `Failed` and
-`Not indexed`. The footer shows active indexing or failed counts; the row keeps its selection
-and scroll position because no full list rebuild is needed.
+row badge and the footer in place. States are `Indexing`, `Ready` (hidden), `Searchable` (a
+fresh image for 8 s), `Failed` and `Not indexed`. The footer shows active indexing or failed
+counts; the row keeps its selection and scroll position because no full list rebuild is needed.
 
 **Consequences:** No polling, no invented percentages, and no endless spinner after a restart.
-A failed or interrupted item remains `Not indexed` rather than pretending to be searchable.
-Status in the map is process-local by design; the database flag survives restarts and is what
-the list uses when it is rebuilt. A later copy or `--backfill` can retry indexing.
+A warm GPU embed can finish before the manager window renders; the `Searchable` confirmation
+exists so the result is still visible without inventing a minimum spinner duration. A failed or
+interrupted item remains `Not indexed` rather than pretending to be searchable. Status in the
+map is process-local by design; the database flag survives restarts and is what the list uses
+when it is rebuilt. A later copy or `--backfill` can retry indexing.

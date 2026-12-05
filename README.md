@@ -189,8 +189,9 @@ matches appear first, then the hybrid embedding ranking updates the list when it
   matches, with Clear Search or Show All Items actions.
 - **Indexing status:** a new row shows a small spinner and `Indexing…` while its semantic vector
   is being created, `Index failed` if embedding fails, and `Not indexed` when no vector exists.
-  The footer mirrors active/failed work. This is event-driven — there is no polling or fake
-  progress — and `Indexing…` disappears as soon as the vector is stored.
+  A freshly indexed image shows a green `Searchable` confirmation for about 8 seconds, so a
+  fast GPU embed still gives visible feedback. The footer mirrors active/failed work. This is
+  event-driven — there is no polling or fake progress.
 - **Feedback:** pin, copy, forget and pause actions show a short toast.
 
 ## Docs

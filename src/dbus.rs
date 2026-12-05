@@ -18,10 +18,13 @@ const MAX_CLIPBOARD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_ITEMS: usize = 500;
 const MAX_IMAGE_STORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const IMAGE_FORMATS: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
+/// How long a freshly indexed image keeps its "Searchable" confirmation badge.
+const READY_BADGE_WINDOW: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddingState {
     Ready,
+    Searchable,
     Indexing,
     Failed,
     NotIndexed,
@@ -53,6 +56,7 @@ pub struct AppHandle {
     paused: Arc<AtomicBool>,
     last_written: Arc<Mutex<Option<(String, Instant)>>>,
     embedding: Arc<Mutex<HashMap<i64, EmbeddingState>>>,
+    recently_ready: Arc<Mutex<HashMap<i64, Instant>>>,
 }
 
 impl AppHandle {
@@ -74,6 +78,7 @@ impl AppHandle {
             paused: Arc::new(AtomicBool::new(false)),
             last_written: Arc::new(Mutex::new(None)),
             embedding: Arc::new(Mutex::new(HashMap::new())),
+            recently_ready: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -93,9 +98,36 @@ impl AppHandle {
             }
         }
         if embedded {
-            EmbeddingState::Ready
+            if self.ready_remaining(id).is_some() {
+                EmbeddingState::Searchable
+            } else {
+                EmbeddingState::Ready
+            }
         } else {
             EmbeddingState::NotIndexed
+        }
+    }
+
+    /// Remaining time for the "Searchable" confirmation after a fresh embed.
+    pub fn ready_remaining(&self, id: i64) -> Option<Duration> {
+        let now = Instant::now();
+        let Ok(mut map) = self.recently_ready.lock() else {
+            return None;
+        };
+        let at = map.get(&id).copied()?;
+        let elapsed = now.duration_since(at);
+        if elapsed >= READY_BADGE_WINDOW {
+            map.remove(&id);
+            return None;
+        }
+        Some(READY_BADGE_WINDOW - elapsed)
+    }
+
+    fn note_ready(&self, id: i64) {
+        let now = Instant::now();
+        if let Ok(mut map) = self.recently_ready.lock() {
+            map.retain(|_, at| now.duration_since(*at) < READY_BADGE_WINDOW);
+            map.insert(id, now);
         }
     }
 
@@ -133,11 +165,17 @@ impl AppHandle {
                 map.insert(id, state);
             }
         }
+        if state == EmbeddingState::Ready {
+            self.note_ready(id);
+        }
         self.send(UiCommand::EmbeddingChanged { id, state });
     }
 
     fn clear_embedding(&self, id: i64) {
         if let Ok(mut map) = self.embedding.lock() {
+            map.remove(&id);
+        }
+        if let Ok(mut map) = self.recently_ready.lock() {
             map.remove(&id);
         }
     }

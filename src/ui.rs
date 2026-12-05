@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -111,6 +112,9 @@ button.clipshot-filter.clipshot-active:hover {
 .clipshot-index-failed {
   color: @warning_color;
 }
+.clipshot-index-ready {
+  color: @success_color;
+}
 .clipshot-row-menu {
   color: @theme_fg_color;
   opacity: 0.55;
@@ -201,6 +205,7 @@ struct EmbeddingBadge {
     container: gtk::Box,
     spinner: gtk::Spinner,
     label: gtk::Label,
+    state: Rc<Cell<EmbeddingState>>,
 }
 
 pub fn build(
@@ -440,7 +445,25 @@ pub fn build(
                 UiCommand::EmbeddingChanged { id, state } => {
                     let badge = ui_for_commands.embedding_badges.borrow().get(&id).cloned();
                     if let Some(badge) = badge {
-                        set_embedding_badge(&badge, state);
+                        let display = if state == EmbeddingState::Ready {
+                            let is_image = ui_for_commands
+                                .item_by_id(id)
+                                .map(|item| item.kind == "image")
+                                .unwrap_or(false);
+                            if is_image {
+                                EmbeddingState::Searchable
+                            } else {
+                                EmbeddingState::Ready
+                            }
+                        } else {
+                            state
+                        };
+                        set_embedding_badge(&badge, display);
+                        if display == EmbeddingState::Searchable {
+                            if let Some(remaining) = ui_for_commands.handle.ready_remaining(id) {
+                                schedule_badge_hide(&badge, remaining);
+                            }
+                        }
                     }
                     ui_for_commands.update_footer_status();
                     ui_for_commands.sync_activity_indicator();
@@ -785,12 +808,23 @@ impl Ui {
         container.append(&spinner);
         container.append(&label);
 
+        let mut state = self.handle.embedding_state(item.id, item.embedded);
+        if state == EmbeddingState::Searchable && item.kind != "image" {
+            state = EmbeddingState::Ready;
+        }
+
         let badge = EmbeddingBadge {
             container,
             spinner,
             label,
+            state: Rc::new(Cell::new(state)),
         };
-        set_embedding_badge(&badge, self.handle.embedding_state(item.id, item.embedded));
+        set_embedding_badge(&badge, state);
+        if state == EmbeddingState::Searchable {
+            if let Some(remaining) = self.handle.ready_remaining(item.id) {
+                schedule_badge_hide(&badge, remaining);
+            }
+        }
         badge
     }
 
@@ -1488,12 +1522,30 @@ fn chip(label: &str) -> gtk::ToggleButton {
 }
 
 fn set_embedding_badge(badge: &EmbeddingBadge, state: EmbeddingState) {
+    badge.state.set(state);
     match state {
         EmbeddingState::Ready => {
             badge.spinner.stop();
             badge.spinner.set_visible(false);
+            badge.label.remove_css_class("clipshot-index-failed");
+            badge.label.remove_css_class("clipshot-index-ready");
+            badge.container.remove_css_class("clipshot-index-failed");
+            badge.container.remove_css_class("clipshot-index-ready");
             badge.container.set_tooltip_text(None);
             badge.container.set_visible(false);
+        }
+        EmbeddingState::Searchable => {
+            badge.container.set_visible(true);
+            badge.spinner.stop();
+            badge.spinner.set_visible(false);
+            badge.label.set_text("Searchable");
+            badge.label.remove_css_class("clipshot-index-failed");
+            badge.label.add_css_class("clipshot-index-ready");
+            badge.container.remove_css_class("clipshot-index-failed");
+            badge.container.add_css_class("clipshot-index-ready");
+            badge
+                .container
+                .set_tooltip_text(Some("Indexed for semantic search"));
         }
         EmbeddingState::Indexing => {
             badge.container.set_visible(true);
@@ -1501,7 +1553,9 @@ fn set_embedding_badge(badge: &EmbeddingBadge, state: EmbeddingState) {
             badge.spinner.start();
             badge.label.set_text("Indexing…");
             badge.label.remove_css_class("clipshot-index-failed");
+            badge.label.remove_css_class("clipshot-index-ready");
             badge.container.remove_css_class("clipshot-index-failed");
+            badge.container.remove_css_class("clipshot-index-ready");
             badge
                 .container
                 .set_tooltip_text(Some("Creating the semantic search vector"));
@@ -1511,7 +1565,9 @@ fn set_embedding_badge(badge: &EmbeddingBadge, state: EmbeddingState) {
             badge.spinner.stop();
             badge.spinner.set_visible(false);
             badge.label.set_text("Index failed");
+            badge.label.remove_css_class("clipshot-index-ready");
             badge.label.add_css_class("clipshot-index-failed");
+            badge.container.remove_css_class("clipshot-index-ready");
             badge.container.add_css_class("clipshot-index-failed");
             badge.container.set_tooltip_text(Some(
                 "Semantic search indexing failed; keyword search still works",
@@ -1523,12 +1579,25 @@ fn set_embedding_badge(badge: &EmbeddingBadge, state: EmbeddingState) {
             badge.spinner.set_visible(false);
             badge.label.set_text("Not indexed");
             badge.label.remove_css_class("clipshot-index-failed");
+            badge.label.remove_css_class("clipshot-index-ready");
             badge.container.remove_css_class("clipshot-index-failed");
+            badge.container.remove_css_class("clipshot-index-ready");
             badge
                 .container
                 .set_tooltip_text(Some("No semantic search vector yet"));
         }
     }
+}
+
+fn schedule_badge_hide(badge: &EmbeddingBadge, delay: Duration) {
+    let container = badge.container.clone();
+    let state = badge.state.clone();
+    glib::timeout_add_local_once(delay, move || {
+        if state.get() == EmbeddingState::Searchable {
+            state.set(EmbeddingState::Ready);
+            container.set_visible(false);
+        }
+    });
 }
 
 fn type_icon(name: &str) -> gtk::Box {
