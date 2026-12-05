@@ -136,8 +136,9 @@ preview, right-click retry in the region selector, a capped image history (500 /
 manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
 multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
 a Settings page with database health/maintenance, embedding-server controls, a hotkey editor and
-optional image understanding (VLM actions plus opt-in search descriptions), empty states and
-per-item embedding status, plus the app/dock/panel icons and the `clipshot --show` desktop entry.
+optional image understanding (VLM actions plus opt-in search descriptions), empty states,
+per-item embedding/described status and a database-backed **More Info** page, plus the
+app/dock/panel icons and the `clipshot --show` desktop entry.
 
 Definition of done for every stage:
 
@@ -278,6 +279,11 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `vlm_idle_minutes` (default 3), independent of the embedding child. Clearing descriptions
   bumps `caption_epoch`; `caption_one` re-checks it before storing so an in-flight result cannot
   reappear.
+- `Db::item_details` feeds **More Info**. It may show the generated caption there and nowhere
+  else; OCR text is never shown, only its character count. It also reports SHA-256, path, file
+  size, image dimensions, vector dimensions and caption model/version. `Item.described` drives
+  the `Described` badge; `CaptionIndexed` updates the visible badge live without rebuilding the
+  list.
 - The row menu must build its model in the popover's `show` handler, not only in
   `MenuButton::activate`; otherwise the popover can open empty. VLM result pages use unique
   navigation tags (`vlm-N`) so pushing a result from an open image preview cannot trigger

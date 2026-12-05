@@ -193,8 +193,9 @@ second navigation page, so there is no second window and no dialog stacking.
 
 - The list is a `GtkListBox` in `SelectionMode::Multiple`. Text rows show a two-line preview and
   a type icon; image rows show a 104×68 thumbnail and `[image]`. The manager never renders image
-  OCR text. Ctrl+click toggles rows, Shift+click selects a range, and Ctrl+A selects all visible
-  rows. A selection bar appears for two or more selected rows.
+  OCR text. Described images add a `Described` check badge. Ctrl+click toggles rows, Shift+click
+  selects a range, and Ctrl+A selects all visible rows. A selection bar appears for two or more
+  selected rows.
 - Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
   `pinned = 1`). The same predicate is passed into `search::hybrid_filtered` and applied again
   before rendering.
@@ -215,6 +216,11 @@ second navigation page, so there is no second window and no dialog stacking.
   manager-owned full-resolution file, falling back to the stored thumbnail if it is missing, and
   offers an **Extract with VLM** menu. Image rows have the same submenu. A result opens another
   preview page with a Copy action and is never written to history automatically.
+- **More Info** is available from every row. `Db::item_details` supplies type, source/time,
+  pinned state, ID, SHA-256, path, file size and image dimensions, vector dimensions, OCR
+  character count, and—for images—the generated search description with model/prompt version
+  and description-vector dimensions. The caption is shown only here; OCR text is never shown.
+  Text rows show character and byte counts. The description has a Copy button.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
   image files; can optimize the database, rebuild FTS, reindex missing/malformed text/image
@@ -232,7 +238,8 @@ second navigation page, so there is no second window and no dialog stacking.
   starts and finishes; the row status and footer spinner update in place. Every row shows
   `Indexed`, `Not indexed`, `Index failed`, or `Indexing…` after the source and time, before the
   pinned badge. A restart turns unfinished rows into `Not indexed` instead of leaving a
-  permanent spinner.
+  permanent spinner. `Item.described` adds the `Described` badge; `CaptionIndexed` reveals the
+  badge in place without rebuilding the list.
 
 ## Storage
 

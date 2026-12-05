@@ -480,14 +480,21 @@ Expected:
    very short OCR text are described; turn it on to describe everything. Settings must show the
    described/total count and progress when **Generate** is used.
 6. Copy an image with no OCR text, wait for its caption, and search for a word from that caption.
-   The image row must appear and still render as `[image]`; the description must never be shown.
-7. Disable descriptions or press **Clear**: caption rows disappear, keyword/vector search returns
-   to its previous results, and OCR text/image vectors are untouched.
-8. Set **Sleep after** for the VLM, leave it idle, and confirm the server stops; the next action
+   The image row must appear and still render as `[image]`; the description must not appear in
+   the row or search output.
+7. The image row must now show the `Described` check badge. Open **More Info** and verify it shows
+   the full description, model/prompt version, description-embedding dimensions, image file size
+   and dimensions, vector dimensions, OCR character count (never the OCR text), SHA-256 and path.
+   The description copy button must set the clipboard. Text rows must open More Info with
+   character/byte counts instead of image fields.
+8. Disable descriptions or press **Clear**: `Described` badges disappear after refresh, caption
+   rows are gone, keyword/vector search returns to its previous results, and OCR text/image
+   vectors are untouched.
+9. Set **Sleep after** for the VLM, leave it idle, and confirm the server stops; the next action
    restarts it. `Quit` must leave no `llama-server` child behind.
-9. `clipshot --doctor` must report `vlm: ok`; `clipshot --backfill` must generate missing
-   descriptions when search descriptions are enabled.
-10. The journal must contain IDs, timings and error classes only — never image text, captions or
+10. `clipshot --doctor` must report `vlm: ok`; `clipshot --backfill` must generate missing
+    descriptions when search descriptions are enabled.
+11. The journal must contain IDs, timings and error classes only — never image text, captions or
     action results.
 
 ## 10. Troubleshooting

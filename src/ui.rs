@@ -130,6 +130,12 @@ button.clipshot-filter.clipshot-active:hover {
 .clipshot-index-warning {
   color: @warning_color;
 }
+.clipshot-described {
+  color: @accent_color;
+}
+.clipshot-info-mono subtitle {
+  font-family: monospace;
+}
 .clipshot-row-menu {
   color: @theme_fg_color;
   opacity: 0.55;
@@ -224,6 +230,7 @@ struct Ui {
     filter_pinned: gtk::ToggleButton,
     items: RefCell<Vec<Item>>,
     embedding_badges: RefCell<HashMap<i64, EmbeddingBadge>>,
+    described_badges: RefCell<HashMap<i64, gtk::Box>>,
     generation: Cell<u64>,
     filter: Cell<Filter>,
     paused: Cell<bool>,
@@ -503,6 +510,7 @@ pub fn build(
         filter_pinned,
         items: RefCell::new(Vec::new()),
         embedding_badges: RefCell::new(HashMap::new()),
+        described_badges: RefCell::new(HashMap::new()),
         generation: Cell::new(0),
         filter: Cell::new(Filter::All),
         paused: Cell::new(handle.paused()),
@@ -606,7 +614,20 @@ pub fn build(
                     ui_for_commands.vlm_busy.set(false);
                     ui_for_commands.show_toast(format!("{} failed: {message}", action.label()));
                 }
-                UiCommand::CaptionIndexed { id: _ } => {}
+                UiCommand::CaptionIndexed { id } => {
+                    if let Some(badge) = ui_for_commands.described_badges.borrow().get(&id).cloned()
+                    {
+                        badge.set_visible(true);
+                    }
+                    if let Some(item) = ui_for_commands
+                        .items
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|item| item.id == id)
+                    {
+                        item.described = true;
+                    }
+                }
                 UiCommand::Settings(event) => ui_for_commands.handle_settings_event(event),
                 UiCommand::Quit => {
                     app_for_commands.quit();
@@ -1047,6 +1068,7 @@ impl Ui {
             self.list.remove(&child);
         }
         self.embedding_badges.borrow_mut().clear();
+        self.described_badges.borrow_mut().clear();
 
         if found.is_empty() {
             *self.items.borrow_mut() = Vec::new();
@@ -1167,6 +1189,23 @@ impl Ui {
         meta.append(&badge.container);
         self.embedding_badges.borrow_mut().insert(item.id, badge);
 
+        let described = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        described.add_css_class("clipshot-described");
+        described.set_tooltip_text(Some(
+            "Search description available — open More Info to view it",
+        ));
+        let described_icon = gtk::Image::from_icon_name("object-select-symbolic");
+        described_icon.set_pixel_size(12);
+        described.append(&described_icon);
+        let described_label = gtk::Label::new(Some("Described"));
+        described_label.add_css_class("caption");
+        described.append(&described_label);
+        described.set_visible(item.described);
+        meta.append(&described);
+        self.described_badges
+            .borrow_mut()
+            .insert(item.id, described);
+
         if item.pinned {
             let pinned = gtk::Box::new(gtk::Orientation::Horizontal, 3);
             pinned.add_css_class("clipshot-pinned");
@@ -1259,6 +1298,17 @@ impl Ui {
             });
         }
         actions.add_action(&copy);
+
+        let info = gtk::gio::SimpleAction::new("info", None);
+        {
+            let weak = Rc::downgrade(self);
+            info.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.show_item_info(id);
+                }
+            });
+        }
+        actions.add_action(&info);
 
         let preview = gtk::gio::SimpleAction::new("preview", None);
         {
@@ -1436,6 +1486,7 @@ impl Ui {
             item_actions.append(Some("Copy"), Some("item.copy"));
             item_actions.append(Some("Preview"), Some("item.preview"));
         }
+        item_actions.append(Some("More Info"), Some("item.info"));
 
         let manage = gtk::gio::Menu::new();
         manage.append(
@@ -1882,7 +1933,7 @@ impl Ui {
         let vlm_group = adw::PreferencesGroup::builder()
             .title("Image understanding")
             .description(
-                "Optional VisionPsy2 model. Actions open a preview before copying; descriptions are hidden search metadata.",
+                "Optional VisionPsy2 model. Actions open a preview before copying; descriptions are used for search and can be inspected in More Info.",
             )
             .build();
         let vlm_model = settings_row("VLM model", "Checking…");
@@ -2745,6 +2796,173 @@ impl Ui {
         self.handle.run_vlm_action(id, action);
     }
 
+    fn show_item_info(self: &Rc<Self>, id: i64) {
+        let details = match self.db.item_details(id) {
+            Ok(Some(details)) => details,
+            Ok(None) => {
+                self.show_toast("That item no longer exists");
+                return;
+            }
+            Err(error) => {
+                eprintln!("clipshot: reading item {id} details failed: {error}");
+                self.show_toast("Could not read item details");
+                return;
+            }
+        };
+
+        let source = details
+            .source_app
+            .as_deref()
+            .map(pretty_source)
+            .unwrap_or_else(|| "Clipboard".to_owned());
+        let subtitle = format!("{source} · {}", pretty_time(details.ts));
+        let header = preview_header("More Info", &subtitle);
+
+        let preferences = adw::PreferencesPage::new();
+        let toast = adw::ToastOverlay::new();
+
+        let item_group = adw::PreferencesGroup::builder().title("Item").build();
+        item_group.add(&settings_row(
+            "Type",
+            if details.kind == "image" {
+                "Image"
+            } else {
+                "Text"
+            },
+        ));
+        item_group.add(&settings_row("Source", &source));
+        item_group.add(&settings_row("Captured", &pretty_time(details.ts)));
+        item_group.add(&settings_row(
+            "Pinned",
+            if details.pinned { "Yes" } else { "No" },
+        ));
+        item_group.add(&settings_row("Database ID", &details.id.to_string()));
+        let hash = info_selectable_row("SHA-256", &details.sha256);
+        hash.add_css_class("clipshot-info-mono");
+        item_group.add(&hash);
+        preferences.add(&item_group);
+
+        if details.kind == "image" {
+            let storage_group = adw::PreferencesGroup::builder().title("Storage").build();
+            if let Some(path) = details.path.as_deref() {
+                let path_row = info_selectable_row("Stored file", path);
+                path_row.add_css_class("clipshot-info-mono");
+                path_row.set_tooltip_text(Some(path));
+                storage_group.add(&path_row);
+
+                let metadata = std::fs::metadata(path);
+                let file_size = metadata
+                    .as_ref()
+                    .map(|meta| format_bytes(meta.len()))
+                    .unwrap_or_else(|_| "Missing file".to_owned());
+                storage_group.add(&settings_row("File size", &file_size));
+
+                let dimensions = image::image_dimensions(path)
+                    .map(|(width, height)| format!("{width} × {height} px"))
+                    .unwrap_or_else(|_| "Unavailable".to_owned());
+                storage_group.add(&settings_row("Image size", &dimensions));
+            } else {
+                storage_group.add(&settings_row("Stored file", "Not stored"));
+            }
+            storage_group.add(&settings_row(
+                "Thumbnail",
+                &format_bytes(details.thumb_bytes as u64),
+            ));
+            preferences.add(&storage_group);
+        }
+
+        let index_group = adw::PreferencesGroup::builder()
+            .title("Search indexes")
+            .build();
+        index_group.add(&settings_row(
+            "Text embedding",
+            &match details.vector_dims {
+                Some(dims) => format!("{dims} dimensions"),
+                None => "Missing".to_owned(),
+            },
+        ));
+
+        if details.kind == "image" {
+            index_group.add(&settings_row(
+                "Image OCR",
+                &if details.text_chars == 0 {
+                    "None".to_owned()
+                } else {
+                    format!("{} characters (hidden from the list)", details.text_chars)
+                },
+            ));
+
+            if let Some(caption) = details.caption.as_deref() {
+                let caption_row = info_selectable_row("Search description", caption);
+                caption_row.set_subtitle_lines(0);
+                let copy = gtk::Button::builder()
+                    .icon_name("edit-copy-symbolic")
+                    .tooltip_text("Copy description")
+                    .build();
+                copy.add_css_class("flat");
+                {
+                    let weak = Rc::downgrade(self);
+                    let overlay = toast.clone();
+                    let text = caption.to_owned();
+                    copy.connect_clicked(move |_| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.handle.copy_text(text.clone());
+                            let toast = adw::Toast::new("Description copied");
+                            toast.set_timeout(2);
+                            overlay.add_toast(toast);
+                        }
+                    });
+                }
+                caption_row.add_suffix(&copy);
+                index_group.add(&caption_row);
+
+                let model = format!(
+                    "{} · prompt v{}",
+                    details.caption_model.as_deref().unwrap_or("unknown"),
+                    details.caption_prompt_version.unwrap_or(0)
+                );
+                index_group.add(&settings_row("Description model", &model));
+                if let Some(created) = details.caption_created_at {
+                    index_group.add(&settings_row("Described", &pretty_time(created)));
+                }
+                index_group.add(&settings_row(
+                    "Description embedding",
+                    &match details.caption_vector_dims {
+                        Some(dims) => format!("{dims} dimensions"),
+                        None => "Missing".to_owned(),
+                    },
+                ));
+            } else {
+                index_group.add(&settings_row("Search description", "Not described"));
+            }
+        } else {
+            index_group.add(&settings_row(
+                "Text",
+                &format!(
+                    "{} characters · {} bytes",
+                    details.text_chars, details.text_bytes
+                ),
+            ));
+        }
+        preferences.add(&index_group);
+
+        toast.set_child(Some(&preferences));
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
+        toolbar.set_content(Some(&toast));
+
+        let generation = self.preview_generation.get().wrapping_add(1);
+        self.preview_generation.set(generation);
+        let tag = format!("info-{generation}");
+        let page = adw::NavigationPage::builder()
+            .tag(&tag)
+            .title("More Info")
+            .child(&toolbar)
+            .build();
+        self.present_preview(page);
+    }
+
     fn show_text_preview(self: &Rc<Self>, item: &Item) {
         let Some(text) = item.text.clone() else {
             return;
@@ -3286,6 +3504,12 @@ fn settings_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .subtitle(subtitle)
         .subtitle_lines(2)
         .build()
+}
+
+fn info_selectable_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    let row = settings_row(title, subtitle);
+    row.set_subtitle_selectable(true);
+    row
 }
 
 fn format_bytes(bytes: u64) -> String {

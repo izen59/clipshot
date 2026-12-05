@@ -100,6 +100,8 @@ pub struct Item {
     pub pinned: bool,
     /// True when a semantic-search vector exists for this row.
     pub embedded: bool,
+    /// True when an image has a generated search description.
+    pub described: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +129,26 @@ pub struct ReindexItem {
     pub kind: String,
     pub text: Option<String>,
     pub path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ItemDetails {
+    pub id: i64,
+    pub ts: i64,
+    pub source_app: Option<String>,
+    pub kind: String,
+    pub pinned: bool,
+    pub sha256: String,
+    pub path: Option<String>,
+    pub thumb_bytes: usize,
+    pub text_chars: usize,
+    pub text_bytes: usize,
+    pub vector_dims: Option<usize>,
+    pub caption: Option<String>,
+    pub caption_model: Option<String>,
+    pub caption_prompt_version: Option<i64>,
+    pub caption_created_at: Option<i64>,
+    pub caption_vector_dims: Option<usize>,
 }
 
 impl Item {
@@ -285,7 +307,9 @@ impl Db {
         let mut stmt = conn.prepare(
             "SELECT id, ts, source_app, kind, text, pinned, thumb, path,
                     EXISTS(SELECT 1 FROM vectors v
-                           WHERE v.item_id = items.id AND length(v.vec) = ?4) AS embedded
+                           WHERE v.item_id = items.id AND length(v.vec) = ?4) AS embedded,
+                    EXISTS(SELECT 1 FROM captions c
+                           WHERE c.item_id = items.id) AS described
              FROM items
              WHERE (?1 IS NULL OR kind = ?1)
                AND (?2 = 0 OR pinned = 1)
@@ -320,7 +344,9 @@ impl Db {
         let mut stmt = conn.prepare(
             "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned, i.thumb, i.path,
                     EXISTS(SELECT 1 FROM vectors v
-                           WHERE v.item_id = i.id AND length(v.vec) = ?5) AS embedded
+                           WHERE v.item_id = i.id AND length(v.vec) = ?5) AS embedded,
+                    EXISTS(SELECT 1 FROM captions c
+                           WHERE c.item_id = i.id) AS described
              FROM items_fts
              JOIN items i ON i.id = items_fts.rowid
              WHERE items_fts MATCH ?1
@@ -768,7 +794,9 @@ impl Db {
         let mut stmt = conn.prepare(
             "SELECT id, ts, source_app, kind, text, pinned, thumb, path,
                     EXISTS(SELECT 1 FROM vectors v
-                           WHERE v.item_id = items.id AND length(v.vec) = ?2) AS embedded
+                           WHERE v.item_id = items.id AND length(v.vec) = ?2) AS embedded,
+                    EXISTS(SELECT 1 FROM captions c
+                           WHERE c.item_id = items.id) AS described
              FROM items WHERE id = ?1",
         )?;
         let mut items = Vec::with_capacity(ids.len());
@@ -783,6 +811,53 @@ impl Db {
         }
 
         Ok(items)
+    }
+
+    pub fn item_details(&self, id: i64) -> Result<Option<ItemDetails>> {
+        let conn = self.connection()?;
+        Ok(conn
+            .query_row(
+                "SELECT i.id, i.ts, i.source_app, i.kind, i.pinned, i.sha256, i.path,
+                        coalesce(length(i.thumb), 0),
+                        coalesce(length(i.text), 0),
+                        coalesce(length(cast(i.text AS BLOB)), 0),
+                        length(v.vec) / 4,
+                        c.text, c.model, c.prompt_version, c.created_at,
+                        length(cv.vec) / 4
+                 FROM items i
+                 LEFT JOIN vectors v
+                        ON v.item_id = i.id AND length(v.vec) = ?2
+                 LEFT JOIN captions c ON c.item_id = i.id
+                 LEFT JOIN caption_vectors cv
+                        ON cv.item_id = i.id AND length(cv.vec) = ?2
+                 WHERE i.id = ?1",
+                params![id, VECTOR_BYTES],
+                |row| {
+                    Ok(ItemDetails {
+                        id: row.get(0)?,
+                        ts: row.get(1)?,
+                        source_app: row.get(2)?,
+                        kind: row.get(3)?,
+                        pinned: row.get::<_, i64>(4)? != 0,
+                        sha256: row.get(5)?,
+                        path: row.get(6)?,
+                        thumb_bytes: row.get::<_, i64>(7)?.max(0) as usize,
+                        text_chars: row.get::<_, i64>(8)?.max(0) as usize,
+                        text_bytes: row.get::<_, i64>(9)?.max(0) as usize,
+                        vector_dims: row
+                            .get::<_, Option<i64>>(10)?
+                            .map(|dims| dims.max(0) as usize),
+                        caption: row.get(11)?,
+                        caption_model: row.get(12)?,
+                        caption_prompt_version: row.get(13)?,
+                        caption_created_at: row.get(14)?,
+                        caption_vector_dims: row
+                            .get::<_, Option<i64>>(15)?
+                            .map(|dims| dims.max(0) as usize),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub fn has_vector(&self, id: i64) -> Result<bool> {
@@ -817,6 +892,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         thumb: row.get(6)?,
         path: row.get(7)?,
         embedded: row.get::<_, i64>(8)? != 0,
+        described: row.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -1243,6 +1319,7 @@ mod tests {
             path: None,
             pinned: false,
             embedded: false,
+            described: false,
         };
         assert_eq!(item.display_text(), "[image]");
 
@@ -1276,6 +1353,45 @@ mod tests {
         assert_eq!(item.thumb.as_deref(), Some(b"thumb2".as_slice()));
         assert_eq!(db.forget(id).unwrap().as_deref(), Some("/new.png"));
         assert!(db.items_by_ids(&[id]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn item_details_include_caption_and_index_sizes() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image(
+                "details-sha",
+                Some(b"thumb"),
+                Some("OCR words"),
+                None,
+                Some("/tmp/details.png"),
+            )
+            .unwrap();
+        let vector = vec![0.1f32; crate::infer::EMBED_DIM];
+        db.set_vector(id, &vector).unwrap();
+        db.set_caption(id, "a chart of temperatures", "test-model", 7)
+            .unwrap();
+        db.set_caption_vector(id, &vector).unwrap();
+
+        let details = db.item_details(id).unwrap().unwrap();
+        assert_eq!(details.kind, "image");
+        assert_eq!(details.sha256, "details-sha");
+        assert_eq!(details.thumb_bytes, 5);
+        assert_eq!(details.text_chars, 9);
+        assert_eq!(details.text_bytes, 9);
+        assert_eq!(details.vector_dims, Some(crate::infer::EMBED_DIM));
+        assert_eq!(details.caption.as_deref(), Some("a chart of temperatures"));
+        assert_eq!(details.caption_model.as_deref(), Some("test-model"));
+        assert_eq!(details.caption_prompt_version, Some(7));
+        assert_eq!(details.caption_vector_dims, Some(crate::infer::EMBED_DIM));
+
+        let (text_id, _) = db.insert_text("hello", None).unwrap();
+        let text_details = db.item_details(text_id).unwrap().unwrap();
+        assert_eq!(text_details.kind, "text");
+        assert_eq!(text_details.text_chars, 5);
+        assert_eq!(text_details.text_bytes, 5);
+        assert_eq!(text_details.vector_dims, None);
+        assert!(text_details.caption.is_none());
     }
 
     #[test]

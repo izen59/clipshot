@@ -163,9 +163,10 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - The VLM probe is a manual developer tool; it may print fixture output to the terminal.
 - The resident app must never log VLM prompts, captions or action results; log IDs, timings and
   error classes only.
-- Captions are hidden local search metadata like OCR text: never displayed on image rows, never
-  sent over the network, and removed by clearing the feature. Action results are shown only in
-  the user-initiated preview and copied only on request.
+- Captions are local search metadata: never displayed on image rows and never returned by Search.
+  They are shown only in the user-initiated **More Info** page, never sent over the network, and
+  removed by clearing the feature. OCR text remains hidden everywhere. Action results are shown
+  only in the user-initiated preview and copied only on request.
 - The VLM child only talks to `127.0.0.1`; it adds no network egress.
 
 ## Failure modes

@@ -433,6 +433,9 @@ as an opt-in, off-by-default feature:
   per-user opt-in.
 - Search fuses caption FTS and caption vectors at weight `0.5` alongside OCR FTS and item
   vectors at `1.0`. Disabling or clearing descriptions restores exactly the old two-list fusion.
+- Captions are not displayed on rows or returned by Search. A `Described` badge marks image rows,
+  and the explicit **More Info** page can show the caption, its model/prompt version and its
+  vector size; OCR text remains hidden everywhere.
 - The VLM is a second lazy `llama-server` with its own idle timeout (default 3 minutes),
   Settings start/stop, and explicit shutdown. The embedding child is independent.
 - Settings exposes image actions, search descriptions, sparse/all coverage, generate/clear,
