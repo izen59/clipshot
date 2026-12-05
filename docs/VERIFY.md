@@ -23,7 +23,7 @@ cargo build --release --features gui
 cargo clippy --all-targets --features gui -- -D warnings
 ```
 
-First run of the GUI code may expose API drift; fix it before continuing. Then:
+Then:
 
 ```bash
 ./target/release/clipshot --version
@@ -33,7 +33,7 @@ First run of the GUI code may expose API drift; fix it before continuing. Then:
 `--doctor` must print GTK/libadwaita versions, GNOME Shell 50.1, OCR model presence, embedder
 presence, extension presence and the DB path.
 
-## 2. S0 — skeleton acceptance
+## 2. Skeleton and extension acceptance
 
 Terminal A:
 
@@ -55,8 +55,8 @@ busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su
 Expected:
 
 - introspection lists `Capture`, `CaptureWindow`, `CaptureScreen`, `CaptureMonitor`,
-  `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
-  `NotifyClipboardChanged`, and property `Paused`;
+  `OcrRegion`, `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`,
+  `Forget`, `Quit`, `NotifyClipboardChanged`, and property `Paused`;
 - `ShowHistory` presents the window;
 - a journal/log line appears for the call;
 - `Search` returns an empty array before any history exists.
@@ -70,7 +70,12 @@ gnome-extensions info clipshot@izen.local
 ```
 
 Expected: enabled, no errors; panel icon appears. Press `Super+Shift+V`; the window presents.
-Check `journalctl --user -u clipshot -n 20` for the D-Bus method.
+Check `journalctl --user -u clipshot -n 20` for the D-Bus method. Introspect the extension
+service and confirm `ScreenshotFeedback` is present:
+
+```bash
+busctl --user introspect org.clipshot.Shell /org/clipshot/Shell
+```
 
 ## 3. S1 — clipboard text
 
@@ -103,7 +108,7 @@ cargo test --lib --no-default-features secrets
 Expected: excluded app, API key, PEM, JWT, assignment, Luhn card and size tests pass.
 Copy a password from KeePassXC; it must not appear. Copy `sk-` text; it must not appear.
 
-## 4. S2 — UI and M2 gate
+## 4. S2 — UI and paste
 
 Measure:
 
@@ -137,7 +142,7 @@ Also verify:
 - clicking another window hides the popup (focus-out) without pasting.
 
 If focus or paste fails on 1+ apps, stop and switch to the shell-native quick-picker fallback
-described in D-004. Do not paper over it with delays.
+described in ADR-004. Do not paper over it with delays.
 
 ## 5. S3 — capture + OCR
 
@@ -151,8 +156,9 @@ cargo build --release --features gui
 Expected: `PASS: nested screenshot/clipboard harness`, two saved Pictures PNGs, three standalone
 manager-owned copies (two screenshots + one generic JPEG) under `$XDG_DATA_HOME/clipshot/images`,
 byte-for-byte and not hardlinks, clipboard image PASS, two image rows with OCR text, one image
-vector per image, `Search("port already in use")` returning a screenshot row, and `Forget`
-removing the manager copy while leaving the Pictures file. The generic JPEG must be stored with
+vector per image, `preview pixels: PASS` for the feedback overlay, `Search("port already in
+use")` returning a screenshot row, and `Forget` removing the manager copy while leaving the
+Pictures file. The generic JPEG must be stored with
 a `.jpg` extension even though the clipboard wrapper labels it `image/png`; the manager sniffs
 the real format. The script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
 rows as `[image]` even when OCR text is present, so the manager never displays it.
@@ -184,6 +190,10 @@ gsettings get org.gnome.shell.keybindings screenshot-window
 The right-click menu should show only Screenshot region, Screenshot window, Screenshot monitor,
 OCR region, then History, Pause and Quit. There is no full-screen item and no W/F/M/O shortcut.
 
+Region selector cancel: start dragging a region, then press the right mouse button while still
+holding the left button. The rectangle should disappear while the dimmed selector stays open;
+release, then drag a new region normally. Escape still cancels the whole selector.
+
 Capture checks:
 
 1. Screenshot region: `Print`, drag around a paragraph.
@@ -209,18 +219,16 @@ Capture checks:
    the desktop; the thumbnail/preview matches.
 5. Screenshot monitor: `Alt+Print`; the saved PNG matches the current monitor.
 6. History: `Super+Shift+V` opens the manager.
-7. Disable the extension, restart the app, try region capture.
+7. Disable the extension, restart the app, try region capture. Expected: capture returns an
+   error (`capture cancelled or empty`/D-Bus failure); there is no portal fallback yet.
+   History and search still work.
 
 After changing `extension.js`, log out/in once: Wayland caches extension modules. Until then
 `SetClipboardImage` from the old module suppresses `owner-changed`, so screenshots are saved and
-copied but no history row is created.
-   - portal interactive fallback appears;
-   - after capture, the portal file is deleted;
-   - window/monitor modes report a clear error.
+copied but no history row is created, and feedback is unavailable.
 
-HiDPI/multi-monitor: repeat region/window/monitor at 1×, 1.5×/2×, and mixed scales. Check that
-the selection rectangle is not offset or half-sized, and that the captured pixels match the
-selection (no double scaling).
+HiDPI/multi-monitor: confirm region/window/monitor at the current scale, then mixed 1x/1.5x/2x
+setups. Check for offset/half-sized selections and double scaling before claiming support.
 
 Performance:
 
@@ -229,10 +237,11 @@ Performance:
 journalctl --user -u clipshot -n 50 | grep -i ocr
 ```
 
-Target: <500 ms for a paragraph. Measured reference on the target CPU: det ~76 ms at 800
-long side; warm end-to-end ~0.56 s for a 1024×186 13 px paragraph and ~0.50 s for a
-3800×158 13 px paragraph, including model load amortisation. If a 13 px paragraph drops
-letters, check `REC_MAX_WIDTH` in `src/ocr.rs`; it must stay 3200, not 960.
+Measured reference on the target CPU: det ~76 ms at 800 long side; warm end-to-end ~0.56 s
+for a 1024×186 13 px paragraph and ~0.50 s for a 3800×158 13 px paragraph, including model
+load amortisation. The old <500 ms target is exceeded slightly by the small-text fixture but
+accuracy is the priority. If a 13 px paragraph drops letters, check `REC_MAX_WIDTH` in
+`src/ocr.rs`; it must stay 3200, not 960.
 
 ## 6. S4 — embeddings
 
@@ -279,12 +288,12 @@ text is embedded instead.
 
 Kill the child (`pkill -f llama-server`) and search again:
 
-- FTS results still work;
-- semantic ranking disappears without an error dialog;
-- the supervisor restarts the child with backoff;
-- capture and OCR still work.
+- FTS results still work immediately;
+- the next embedding request starts a fresh child (no backoff yet), so semantic ranking returns
+  after the model reload;
+- if the binary/model is missing, search stays FTS-only and capture/OCR still work.
 
-Backfill (after implementation):
+Backfill:
 
 ```bash
 ./target/release/clipshot --backfill
@@ -311,7 +320,7 @@ Expected: service active, extension enabled, one logout/login after first instal
 | OCR model errors | `clipshot --doctor`; rerun `scripts/fetch-models.sh`; checksum mismatch means redownload |
 | `libonnxruntime.so` not found | `ls /usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23`; set `ORT_DYLIB_PATH` |
 | app starts but no clipboard events | Copy a new value; check `NotifyClipboardChanged` in logs; verify the extension's owner-changed listener |
-| portal capture hangs | 15 s timeout expected; check `xdg-desktop-portal-gnome` and `WAYLAND_DISPLAY` in the user unit |
+| capture says extension unavailable | expected; there is no portal fallback—enable the extension/log in again |
 | llama-server not ready | `~/.local/share/clipshot/bin/llama-server --version`; port conflict; check journal |
 
 Never include clipboard contents in a report or log.

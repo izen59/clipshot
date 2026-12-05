@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Every clipboard item is ingested — text or image. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The nested harness verifies the whole flow. Remaining: the real-session region overlay + four-app paste matrix. The VLM table action is post-v1.
+> **Status: core functionality complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Every text clipboard item and supported raster image (PNG/JPEG/WebP/BMP) is ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The nested harness verifies the flow; the real-session screenshot, OCR and retry gestures have been exercised. Remaining: manager UI polish, a settings page, a formal four-app paste matrix and llama-server idle/resource tuning. The VLM table action is post-v1.
 
 ## Why both a Rust app and an extension?
 
@@ -11,7 +11,7 @@ GNOME Wayland forbids normal applications from reading another app's clipboard, 
 - **`clipshot` (Rust)** is the program: storage, search, OCR, embeddings, one GTK window.
 - **`extension/` (GJS)** is the hands: clipboard events, hotkeys, panel, capture, paste.
 
-They speak over D-Bus. There is no webview, Python, Electron, or second UI process.
+They speak over D-Bus. The product has no webview, Python runtime, Electron, or second UI process. (The development harness uses Python only for test fixtures and the preview pixel check.)
 
 ```
 GNOME Shell 50
@@ -27,10 +27,11 @@ GNOME Shell 50
 - Rust stable.
 - `libgtk-4-dev`, `libadwaita-1-dev`, `pkg-config`, `build-essential`.
 - `libonnxruntime1.23` (runtime only; `ort` loads it dynamically).
+- `libvulkan1` and a GPU driver for GPU embeddings; without them the Vulkan llama build falls back to CPU.
 - `sqlite3` CLI is optional, for manual verification.
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev sqlite3
+sudo apt install libgtk-4-dev libadwaita-1-dev libvulkan1 sqlite3
 ```
 
 ## Build and test
@@ -60,10 +61,11 @@ Ubuntu 26.04 does not ship `/usr/libexec/mutter-devkit`, so the gjs.guide
 
 It starts a private D-Bus session and a headless GNOME Shell on a virtual monitor, installs
 the current extension into your normal extension directory, starts `clipshot` with temporary
-data/config/pictures (real models), runs screenshot capture, clipboard ingestion, image
-embedding and semantic search, and prints PASS/FAIL with artifacts. It verifies saved PNGs,
-manager-owned image copies, image clipboard, image vectors, screenshot OCR searchability,
-pin/forget/pause and vector search. The outer session is untouched.
+data/config/pictures (real models), runs screenshot capture, clipboard ingestion, a generic
+JPEG copy, image embedding, the feedback preview and semantic search, and prints PASS/FAIL with
+artifacts. It verifies saved PNGs, standalone manager-owned copies, image clipboard, image
+vectors, screenshot OCR searchability, the visible preview, pin/forget/pause and vector search.
+The outer session is untouched.
 
 Extension modules are still cached per shell process, so one logout/login is needed when you
 want the **real** session to load updated extension code. Use the nested harness for iteration;
@@ -81,7 +83,8 @@ text arrived. The schema default is **Shift+Insert** because it works in termina
 
 ## Models
 
-Not committed. OCR + embedder are 341 MB:
+Not committed. OCR + text embedder + projector are about 855 MiB / 896 MB on disk (30 MB OCR,
+310 MB text, 530 MB projector):
 
 ```bash
 ./scripts/fetch-models.sh
@@ -139,7 +142,8 @@ clipshot --doctor
 | OCR region | `Super+Shift+T` |
 
 All three GNOME screenshot shortcuts are cleared: `Print` (screenshot UI), `Shift+Print` (full
-screenshot) and `Alt+Print` (window screenshot). Restore them with:
+screenshot) and `Alt+Print` (window screenshot). Restoring them will take those keys back from
+clipshot:
 
 ```bash
 gsettings reset org.gnome.shell.keybindings show-screenshot-ui
@@ -148,17 +152,21 @@ gsettings reset org.gnome.shell.keybindings screenshot-window
 ```
 
 Screenshots play the system screen-capture sound and show a small preview at the bottom-right
-for about 2.5 seconds. The panel icon exposes the same actions. Screenshot actions only save a PNG to
+for about 2.5 seconds. In the region selector, right-clicking while you are still holding the
+left button discards the current rectangle and lets you draw again. The panel icon's right-click
+menu exposes the three screenshot actions, OCR, History, Pause and Quit. Screenshot actions only
+save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
 The clipboard manager sees the new clipboard owner, pulls the image, keeps its own independent
 byte-for-byte copy under `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (original format), and
 creates the history entry. This applies to any copied image, not just clipshot screenshots.
 Screenshots are therefore stored twice — once in Pictures, once in the manager — which is
 intentional: the manager is self-contained and unaffected by moving or deleting the Pictures
-file. Images are OCR'd for search indexing only — the history
-window shows `[image]`, never the OCR text — and are embedded for visual search. OCR region copies
-the extracted text and creates a text-only entry; it never saves the image. Unpinned image history
-is capped at 500 entries / 2 GiB and aged out oldest-first. Shortcuts are in
+file. `Forget` removes the manager row and copy, never the Pictures file. Images are OCR'd for
+search indexing only — the history window shows `[image]`, never the
+OCR text — and are embedded for visual search. OCR region copies the extracted text and creates a
+text-only entry; it never saves the image. Unpinned image history is capped at 500 entries / 2 GiB
+and aged out oldest-first. Shortcuts are in
 `org.clipshot.extensions.clipshot`.
 
 ## Docs
@@ -169,6 +177,7 @@ is capped at 500 entries / 2 GiB and aged out oldest-first. Shortcuts are in
 - `docs/PLATFORM.md` — verified GNOME 50/Wayland facts and traps.
 - `docs/VERIFY.md` — stage-by-stage manual verification.
 - `docs/SECURITY.md` — secrets, permissions and failure modes.
+- `models/README.md` — model files, sizes, hashes and provenance.
 
 ## Scope
 

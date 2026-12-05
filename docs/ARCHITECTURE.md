@@ -2,9 +2,9 @@
 
 ## Goal
 
-One resident program that records clipboard text/images forever in SQLite, searches them
-with FTS5 plus 256-d embeddings, captures screen regions/windows/screens on hotkeys, OCRs them,
-and puts the text back on the clipboard.
+One resident program that records clipboard text and images in SQLite, searches them with FTS5
+plus 256-d embeddings, provides separate screenshot and OCR tools, and puts the result back on
+the clipboard. Text history is kept indefinitely; unpinned images are capped and aged out.
 
 The GNOME extension and the Rust process are **one product split across a mandatory trust
 boundary**, not a frontend/backend pair.
@@ -15,7 +15,7 @@ boundary**, not a frontend/backend pair.
 |---|---|---|
 | GNOME Shell + extension | inside gnome-shell (already running) | clipboard access, global hotkeys, panel, selection overlay, screenshot capture, paste injection |
 | `clipshot` | one resident process | SQLite/FTS/vectors, search, OCR, embeddings, GTK window, llama supervision |
-| `llama-server` | optional child | embeddings (S4); VLM later |
+| `llama-server` | optional child | text/image embeddings; VLM later |
 
 The app is started by a `systemd --user` unit with `Restart=on-failure`. It is not
 D-Bus-activated; `zbus` owns `org.clipshot.App` and a second instance exits.
@@ -40,15 +40,15 @@ paused flag.
 | `Search` | `(su) -> a(ssd)` | id, text, score |
 | `Pause` / `Resume` | `()` | stop/start recording |
 | `Pinned` | `(sb)` | pin/unpin |
-| `Forget` | `(s)` | delete row + FTS + vector |
+| `Forget` | `(s)` | delete row + FTS + vector + manager image copy |
 | `Quit` | `()` | stop the resident process |
 | `NotifyClipboardChanged` | `(s)` | extension tells the app to pull |
 | `Paused` | property `b` | current recording state |
 
-S0 implements all of these with stubs where the pipeline is not built yet. `Search` already
-works against the DB (FTS only until S4).
+All of these are implemented. `CaptureScreen` has no menu entry or hotkey; full-screen capture
+remains available over D-Bus for tests and future UI.
 
-### `org.clipshot.Shell` — `/org/clipshot/Shell` (planned S1/S3)
+### `org.clipshot.Shell` — `/org/clipshot/Shell`
 
 | Member | Signature | Purpose |
 |---|---|---|
@@ -66,7 +66,7 @@ works against the DB (FTS only until S4).
 The app **pulls** data; the extension never pushes blobs unasked. This mirrors the mature
 CopyQ approach and supports images without temp files.
 
-## Clipboard flow (S1)
+## Clipboard flow
 
 ```
 Meta.Selection owner-changed
@@ -74,10 +74,10 @@ Meta.Selection owner-changed
   -> extension calls app.NotifyClipboardChanged(source_app)
   -> app calls GetClipboardFormats()
   -> reject if x-kde-passwordManagerHint is present
-  -> prefer non-empty text/plain; else request the first image/* (png preferred)
-  -> app hashes bytes; insert/dedupe in SQLite
-  -> FTS trigger indexes text immediately
-  -> enqueue embedding (S4)
+  -> if an image/* format exists, prefer it (png first); otherwise request text/plain
+  -> image: hash, keep an independent full-resolution copy, thumbnail, hidden OCR, vector
+  -> text: hash, insert/dedupe in SQLite; FTS trigger indexes it immediately
+  -> enqueue embedding asynchronously
 ```
 
 No polling. Wayland creates a new selection source per copy, so repeated copies from the same
@@ -86,14 +86,17 @@ edges.
 
 Self-copy suppression:
 
-- the extension skips notifying while it is setting the clipboard (paste/OCR result);
-- the app ignores a pulled value equal to the text/hash it just wrote, with a short expiry,
-  so a fast genuine user copy is not lost.
+- the extension skips notifying while it is setting **text** (paste/OCR result);
+- it deliberately does **not** suppress `SetClipboardImage`, because the manager must ingest a
+  just-copied screenshot;
+- the app ignores a pulled text value equal to the text it just wrote, with a short expiry, so a
+  fast genuine user copy is not lost.
 
-Text is preferred when both text and an image are offered (e.g. a spreadsheet cell range);
-screenshots advertise only `image/png`.
+Images are preferred when both are offered, because the clipboard manager is expected to show
+the picture. Screenshots advertise only `image/png`. Rich text without an image still takes the
+text/plain path.
 
-## Capture flow (S3)
+## Capture flow
 
 Modes map to `Shell.Screenshot` GObject methods:
 
@@ -104,31 +107,31 @@ Modes map to `Shell.Screenshot` GObject methods:
 | Screen | `screenshot(include_cursor, stream)` |
 | Monitor | `get_current_monitor()`/`get_monitor_geometry()` → `screenshot_area(...)` |
 
-The extension writes PNG into a `Gio.MemoryOutputStream` and returns `ay`. No file in
-`~/Pictures`, no `$XDG_RUNTIME_DIR` file for this path.
+Only region, window and monitor are exposed in the menu/hotkeys; screen capture remains a
+D-Bus-only method. The extension writes PNG into a `Gio.MemoryOutputStream` and returns `ay`; the app then saves it
+to `~/Pictures/clipshot`. No temporary capture file is written by the extension.
 
 Hide the popup/menu first; wait ~100 ms so shell menus are not in the pixels. For window
 capture, use the previously focused window if clipshot's own window is focused.
 
-If the extension is unavailable:
+The extension is required for capture. The portal fallback described in earlier drafts is not
+implemented; without the extension the app reports a capture error instead of silently
+capturing the wrong thing.
 
-- region → XDG portal `Screenshot` with `interactive: true`;
-- screen → portal non-interactive (full desktop);
-- window/monitor → report an error; the portal cannot faithfully reproduce them.
-
-The portal fallback must pass parent window `wayland:` (GNOME >= 46 rejects an empty string),
-subscribe to `org.freedesktop.portal.Request.Response` before calling, use a unique
-`handle_token`, time out after 15 s, load the returned URI, then delete the portal file.
-
-Screenshot tool (region/window/screen/monitor):
+Screenshot tool (region/window/monitor):
 capture PNG → save it to `$XDG_PICTURES_DIR/clipshot` (`0600`) → copy `image/png` through
 `SetClipboardImage` → `ScreenshotFeedback(bytes)` plays the `screen-capture` sound and shows a
 small preview at the bottom-right for ~2.4 s. **No database, OCR or embedding work happens
-here.** The extension must not suppress `owner-changed` for this copy.
+here.** The extension must not suppress `owner-changed` for this copy. Full-screen capture is a
+D-Bus-only method with no menu/hotkey.
+
+The region selector is a full-stage modal widget. While dragging, a right-click clears the
+current `_start`/`_last`, hides the rubber band and keeps the selector open so the next left
+drag starts a fresh region; Escape cancels the selector.
 
 Clipboard manager:
 `owner-changed` → `NotifyClipboardChanged` → `GetClipboardFormats`/`GetClipboardData` → text or
-image. Images win over text representations. For an image:
+a supported raster image (PNG/JPEG/WebP/BMP). Images win over text representations. For an image:
 
 1. SHA-256 over the exact clipboard bytes, dedupe;
 2. sniff the real format and write an independent copy to
@@ -143,7 +146,7 @@ OCR actions use the same region overlay but stop at text: OCR → insert a text-
 `SetClipboardText`. No image or thumbnail is saved/stored. Screenshots and OCR are deliberately
 separate hotkeys/actions.
 
-## Paste flow (S2)
+## Paste flow
 
 1. Extension records the focused `Meta.Window` before `ShowHistory`.
 2. User presses Enter on an item; app hides the window.
@@ -156,17 +159,17 @@ separate hotkeys/actions.
 Shift+Insert is the default: the nested key-catcher test proved it works, while Ctrl+V via
 keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the schema.
 
-## Search (S2 FTS, S4 hybrid)
+## Search
 
 - `search::fts_query` quotes every token and appends `*`; operators cannot leak through.
 - Empty query → recent items ordered by pinned, then `ts DESC`.
 - FTS → `bm25(items_fts)` ascending.
-- S4: query embedding → cosine over all vectors (streamed, not loaded into one big buffer) →
-  RRF with `k = 60` → top 50.
+- Query embedding → cosine over every stored vector (all scores are collected, then sorted) →
+  RRF with `k = 60` → top `limit`.
 - Screenshot rows embed the image itself through the pinned EmbeddingGemma-2 projector; if the
   projector is missing or incompatible, they fall back to OCR-text vectors.
 - FTS results are shown immediately; semantic results update when the embedder answers.
-- If the embedder is absent or dies, search remains FTS-only. Never refuse to start.
+- If the embedder is absent or cannot start, search remains FTS-only. Never refuse to start.
 
 ## Storage
 
@@ -204,8 +207,9 @@ triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never d
 Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
 used only for search; the manager never displays it. Full images live under
 `$XDG_DATA_HOME/clipshot/images` (manager, original format) and `~/Pictures/clipshot`
-(user-visible screenshots), never inside SQLite. Unpinned image history is capped at 500 rows / 2 GiB of managed files and
-pruned oldest-first; pinned rows are exempt. OCR actions create no image at all.
+(user-visible screenshots), never inside SQLite. Unpinned image history is capped at 500 rows /
+2 GiB of managed files and pruned oldest-first; pinned rows are exempt. OCR actions create no
+image at all.
 
 ## Threading and lifecycle
 
@@ -214,31 +218,38 @@ pruned oldest-first; pinned rows are exempt. OCR actions create no image at all.
 - DB: `Arc<Db>` with a `Mutex<Connection>`; operations are short and parameterised. Move long
   work off the GTK thread when ingest/OCR grows.
 - `llama-server`: one child for embeddings, ephemeral port chosen by binding `127.0.0.1:0`,
-  health-checked, restarted with backoff, reaped on exit. VLM is a second, lazy child later.
+  health-checked, reaped on exit. If it dies, the next embedding request starts a new child;
+  there is no idle unload or backoff yet. VLM would be a second, lazy child later.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand.
 
 ## Fail-soft matrix
 
 | Missing | Behaviour |
 |---|---|
-| extension | app runs; history window works; capture via portal where possible; no clipboard/hotkeys |
+| extension | app runs; history/search still work; no clipboard events, hotkeys, capture or paste |
 | OCR models | text clipboard/history/search still work; OCR action is unavailable; images still save/copy/embed but lose keyword text |
 | embedder/llama.cpp | FTS-only search; no semantic ranking |
 | VLM | table action absent; everything else works |
 | DB write error | log ID/error; never crash the UI |
 
-## Performance budgets
+## Performance notes
 
-| Operation | Target | Notes |
-|---|---|---|
-| Popup after hotkey | < 50 ms | measured at `present()`; M2 gate |
-| Text copy → searchable | < 100 ms | owner-changed removes the polling floor |
-| OCR 800×600 | < 500 ms | measured: det 76 ms @800, rec ~15–25 ms/line |
-| Embed one entry | < 80 ms | local llama-server |
-| Cold start | < 300 ms | lazy OCR/embedder; window pre-created |
-| Idle RSS | < 80 MB | excludes llama children; validate after OCR loads |
+Measured on the target machine, not hard budgets:
+
+| Operation | Measurement |
+|---|---|
+| OCR, 1024×186 13 px paragraph | ~0.56 s warm |
+| OCR, 1280×800 screen / 1232×668 window | ~0.62 s / ~0.42 s in the nested harness |
+| Text embed | ~19 ms CPU, ~30 ms Vulkan |
+| Image embed | ~3.2 s CPU; ~0.26 s first / ~0.07 s warm on Vulkan |
+| Screenshot save + clipboard + feedback | local D-Bus and disk; not separately benchmarked |
+| Cold start / popup / idle RSS | not formally benchmarked |
+
+The llama-server child is started lazily on the first embedding request and kept alive.
+Idle/resource tuning is planned; today it does not unload the model after a quiet period.
 
 ## Deferred
 
-VLM table→markdown (850M + mmproj), annotation/upload, freeform capture, click-to-pick window,
-repeat-last-region, delay capture, and OCR tiling for very large full-screen captures.
+VLM table→markdown (850M + mmproj), settings/preferences UI, clipboard-manager visual redesign,
+llama-server idle unload, annotation/upload, freeform capture, click-to-pick window,
+repeat-last-region, delay capture, and OCR tiling for very large images.

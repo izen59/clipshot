@@ -17,6 +17,7 @@ needs a live spike.
 | Rust | 1.100.0 |
 | ONNX Runtime runtime | 1.23.2 (`libonnxruntime.so.1.23`) |
 | llama.cpp tested | b12994 (1.1.1-dev), prebuilt Ubuntu Vulkan x64 |
+| GPU | AMD Radeon RX 9060 XT (RADV GFX1200) + integrated Radeon Graphics |
 
 Reproduce:
 
@@ -45,7 +46,8 @@ Shell 50's `screenshot.js` constructs a `DBusSenderChecker` with only:
 
 An extension's Gio call uses the shell's unique bus name, which is not in that allowlist.
 Therefore `ScreenshotArea`/`SelectArea` **over D-Bus is denied even from the extension**.
-This is why capture uses the `Shell.Screenshot` GObject in-process and the portal as fallback.
+This is why capture uses the `Shell.Screenshot` GObject in-process. The portal fallback is
+documented below as a future option; it is not implemented.
 
 ## Screenshot GObject API (verified locally)
 
@@ -63,10 +65,10 @@ Semantics:
 - `screenshot_area(x, y, w, h, stream)` — area; expect physical stage pixels.
 - `screenshot_window(include_frame, include_cursor, stream)` — focused window.
 
-The shell's own DBus service scales logical coordinates by
+The shell's own D-Bus service scales logical coordinates by
 `St.ThemeContext.get_for_stage(global.stage).scale_factor` before `screenshot_area`, and
-unscales `SelectArea` output. Our in-process code uses `SelectArea` directly, so do **not**
-apply the scale factor twice.
+unscales `SelectArea` output. clipshot's own selector uses physical stage coordinates directly,
+so do **not** apply the scale factor twice.
 
 ## Clipboard selection API (verified locally)
 
@@ -102,8 +104,8 @@ Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
 Default shortcuts: `Print` (region), `Shift+Print` (window), `Alt+Print` (monitor),
 `Super+Shift+T` (OCR), `Super+Shift+V` (history). `Super+V` is already the message tray.
 GNOME's built-in `show-screenshot-ui` was `Print`, `screenshot` was `Shift+Print`, and
-`screenshot-window` was `Alt+Print`. All three are cleared so the extension can use
-`Shift+Print`/`Alt+Print` and `Print` is unbound:
+`screenshot-window` was `Alt+Print`. All three are cleared so the extension can bind
+`Print`, `Shift+Print` and `Alt+Print`:
 
 ```bash
 gsettings set org.gnome.shell.keybindings show-screenshot-ui "[]"
@@ -139,14 +141,17 @@ dbus-run-session -- gnome-shell --headless --wayland \
 `scripts/dev-nested.sh` wraps this: private D-Bus session, private Wayland display, current
 extension copied into the normal extensions dir, clipshot started with temp
 `XDG_DATA_HOME`/`XDG_CONFIG_HOME` and the real models, then screen/window capture, clipboard
-ingestion and OCR with PASS/FAIL. It also starts `gnome-text-editor` with a fixture so OCR content can be checked
-without printing clipboard contents.
+ingestion, a generic JPEG copy, the feedback preview and OCR with PASS/FAIL. It also starts
+`gnome-text-editor` with a fixture so OCR content can be checked without printing clipboard
+contents.
 
-Verified in the harness: screen capture 198 KB, window capture 24 KB, OCR ~0.2–0.4 s, both
-image rows stored. The outer session remains untouched. One logout/login is still needed for
-the real session to load changed extension code.
+Verified in the harness: screen capture ~200 KB, window capture ~25 KB, three image rows
+(two screenshots + one generic JPEG), manager-owned copies, OCR ~0.2–0.65 s, the feedback
+preview visible in a screen capture, and image/text search. The outer session remains
+untouched. One logout/login is still needed for the real session to load changed extension
+code.
 
-## Portal fallback (source-only, validate in S3)
+## Portal fallback (design notes; not implemented)
 
 From Flameshot's `screengrabber.cpp`:
 
@@ -158,7 +163,10 @@ From Flameshot's `screengrabber.cpp`:
 Gradia (`image_loaders.py`) uses libportal's interactive screenshot, hides its window and waits
 150 ms before calling, then trashes the returned file. Those are the behaviours to copy.
 
-The portal cannot capture an arbitrary window; window/monitor modes must use the extension.
+The portal cannot capture an arbitrary window; region/window/monitor/full-screen capture all
+use the extension today.
+Currently `src/capture.rs` calls the extension only; without it, capture returns an error. These
+notes are for a future fallback, not current behaviour.
 
 ## Clipboard/paste on GNOME Wayland
 
@@ -260,13 +268,17 @@ Headless sessions may have no audio device, so the sound call fails soft.
 ## Screenshot tool vs clipboard manager
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`) and copy
-  `image/png` through `St.Clipboard.set_content`. Nothing else.
+  `image/png` through `St.Clipboard.set_content`; then request the sound/preview feedback.
+  Full-screen capture remains D-Bus-only with no menu entry or hotkey.
 - `SetClipboardImage` must not suppress `owner-changed`; the manager needs the notification.
   `_ignoreUntil` stays for `SetClipboardText`/`Paste` only.
-- Clipboard manager: pull formats/data, ingest text or image. Images get an independent,
-  byte-for-byte copy at `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the
+- Clipboard manager: pull formats/data, ingest text or a supported raster image
+  (PNG/JPEG/WebP/BMP). Images get an independent, byte-for-byte copy at `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the
   original format, plus a WebP thumbnail, hidden OCR text and an image vector. No hardlinks.
 - OCR region: selection → text only → clipboard text + text history row; no image file.
+- Region selectors (`AreaSelector`) are one full-stage modal widget. Right-click during a
+  left-button drag resets `_start`/`_last`, hides the rectangle and keeps the selector open;
+  the next left press starts a fresh region.
 - The history window shows thumbnails and opens a full-image preview from the managed path.
 
 ## Embedder measured on this machine
@@ -285,8 +297,8 @@ Unsloth EmbeddingGemma-2 Q8, llama-server b12994 Vulkan, 4 threads:
 PP-OCRv6 small det+rec, 4 ORT threads, release build:
 
 - 800×600 16-line fixture: first **625 ms** (model load), warm **498 ms**
-- 1280×800 full screen capture: **~750 ms**
-- 1232×668 window capture: **~470 ms**
+- 1280×800 full-screen image OCR: **~750 ms**
+- 1232×668 window image OCR: **~470 ms**
 - det long side adapts: 800 for small regions, 1280 for ≥1200, 1600 for ≥2000
 - rec width clamped to [320, 3200] (the model's deployment maximum), confidence-filtered,
   single-glyph lines dropped. A 960 px cap compressed a 1024 px/13 px line enough to drop
@@ -295,7 +307,7 @@ PP-OCRv6 small det+rec, 4 ORT threads, release build:
   image scored 30% at 960 px)
 - `cargo run --release --no-default-features --example ocr_probe -- IMAGE` reproduces the fixture.
 
-Confidence filtering matters for full-screen/window captures: without it the recognizer emits
+Confidence filtering matters for full-screen/window images: without it the recognizer emits
 CJK-looking noise from tiny UI glyphs. The nested 1280×800 capture now yields 0 CJK characters
 while still containing the fixture text and `EADDRINUSE`.
 
@@ -305,8 +317,10 @@ while still containing the fixture text and `EADDRINUSE`.
   `get_monitor_scale` are available.
 - Region selection is in stage coordinates; screen capture is whole-desktop by default;
   monitor capture uses the current monitor geometry.
-- Verify 1×/1.5×/2× and mixed-scale monitors in S3. Do not assume a single global scale for
-  per-monitor fractional scaling without testing.
+- Region and OCR work in the real session. Window/monitor capture is exercised by the nested
+  harness; re-check both in the real session after keybinding changes. Mixed 1x/1.5x/2x
+  fractional-scaling setups are not formally verified; do not assume per-monitor scale handling
+  without testing.
 
 ## Reference projects
 

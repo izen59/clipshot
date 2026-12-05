@@ -131,7 +131,7 @@ fn print_help() {
          Options:\n\
            --hidden      Start resident without presenting the window\n\
            --doctor      Print detected versions, models and runtime status\n\
-           --backfill    Backfill embeddings for existing rows (S4)\n\
+           --backfill    Backfill embeddings for existing rows\n\
            --version     Print version\n\
            --help        Show this help",
         env!("CARGO_PKG_VERSION")

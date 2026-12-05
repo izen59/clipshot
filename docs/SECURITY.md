@@ -7,8 +7,8 @@ running as the same user can call `org.clipshot.App`. The protection goal is not
 the user's own processes, but:
 
 1. not retaining secrets that were copied by accident or by a password manager;
-2. not putting full screenshot bytes into the database (screenshots are saved as local files
-   only when the user explicitly chooses a screenshot action);
+2. not putting full image bytes into the database (the manager keeps image files on disk and
+   the database holds only a thumbnail, path, OCR text and vector);
 3. not leaking clipboard or screenshot contents into logs or crash reports;
 4. keeping the database private to the user;
 5. failing in a way that does not silently widen exposure.
@@ -53,8 +53,8 @@ secrets.
   OCR-only actions never save an image.
 - Unpinned image history is capped at 500 rows / 2 GiB and pruned oldest-first. `Forget` deletes
   the manager copy and the database row; it never deletes a Pictures file.
-- The portal fallback's temporary file is deleted after reading.
-- Vectors: 256 little-endian f32 values per item (S4). Image vectors are image embeddings from
+- Audio is not used; the app disables the mmproj audio encoder so it is not loaded.
+- Vectors: 256 little-endian f32 values per item. Image vectors are image embeddings from
   the pinned EmbeddingGemma-2 projector; if it is absent, the hidden OCR text is embedded
   instead. The OCR text is never logged or shown in the UI.
 
@@ -79,13 +79,18 @@ it that way.
 
 ## Forget and deletion
 
-`Forget` must remove in one transaction:
+`Forget` removes in one database transaction:
 
 - `items` row;
 - `items_fts` entry (trigger);
 - `vectors` row (`ON DELETE CASCADE`).
 
-There is no soft-delete and no trash. The operation is immediate. Verify with `docs/VERIFY.md`.
+After the commit it removes the manager-owned image file if the stored path is under
+`$XDG_DATA_HOME/clipshot/images`. It never deletes a `~/Pictures/clipshot` file. File removal is
+best-effort; a failed unlink is logged without content.
+
+There is no soft-delete and no trash. The database operation is immediate. Verify with
+`docs/VERIFY.md`.
 
 ## D-Bus exposure
 
@@ -101,8 +106,10 @@ There is no soft-delete and no trash. The operation is immediate. Verify with `d
 
 - Screenshot capture returns raw PNG bytes; the app writes the user-requested file under
   `$XDG_PICTURES_DIR/clipshot` with `0600` and copies the image to the clipboard.
-- The portal fallback receives a file URI from the compositor. Read it, then delete it
-  (`Gio.File::delete`), matching Flameshot; do not leave extra portal files in `~/Pictures`.
+- The portal fallback is not implemented. If it is added later, read the returned file URI,
+  delete it (`Gio.File::delete`) and do not leave extra portal files in `~/Pictures`.
+- The screenshot feedback preview receives the same PNG bytes over D-Bus, decodes them in the
+  shell and drops the actor after ~2.4 s. It writes no file and logs no content.
 - Do not upload anything. The only network traffic allowed is `127.0.0.1` to llama-server.
 - `reqwest` is built without TLS for this reason; there is no external endpoint.
 
@@ -119,7 +126,8 @@ There is no soft-delete and no trash. The operation is immediate. Verify with `d
 - Missing models → OCR/semantic features disabled; text history still works.
 - Missing llama-server → FTS-only; no crash.
 - Database write failure → log IDs/error class; do not log contents; do not corrupt the DB.
-- Extension absent → app still runs; capture falls back to the portal where possible.
+- Extension absent → app still runs, history/search work, but there are no clipboard events,
+  hotkeys, capture or paste. Capture does not currently fall back to the portal.
 - App absent → extension logs/ignores; clipboard changes are not buffered indefinitely.
 
 ## Out of scope

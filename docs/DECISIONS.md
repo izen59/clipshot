@@ -26,7 +26,7 @@ when the popup opens is the safety net for XWayland/same-source edges.
 source object changes; Wayland creates a new source per copy. If the same source updates in
 place (rare, mostly XWayland), the popup-open refresh catches it.
 
-## ADR-003 — Capture in the extension, portal only as fallback
+## ADR-003 — Capture in the extension; portal fallback deferred
 
 **Context:** `org.gnome.Shell.Screenshot` D-Bus is allowlisted to the portal and media-keys
 daemon; an extension's D-Bus call is denied. A normal client cannot draw a reliable global
@@ -34,12 +34,14 @@ overlay on GNOME Wayland. The portal's interactive screenshot writes a file into
 shows the full GNOME UI.
 
 **Decision:** The extension draws a St selection overlay and calls the `Shell.Screenshot`
-GObject in-process, returning PNG bytes. Modes: region, active window, full screen, active
-monitor. Portal fallback for region/screen when the extension is absent.
+GObject in-process, returning PNG bytes. Capture modes: region, active window, full screen,
+active monitor. Full screen is D-Bus-only with no menu/hotkey. The portal fallback remains
+design notes; it is not implemented, so capture requires the extension.
 
-**Consequences:** Exact ShareX/Snipping-Tool-style modes, no Pictures litter, no extra
-permissions. Window/monitor capture cannot be reproduced by the portal and report an error
-instead of capturing the wrong thing.
+**Consequences:** Exact ShareX/Snipping-Tool-style modes and no extra permissions. The
+screenshot tool saves its own PNG to `~/Pictures/clipshot` (an explicit product decision);
+the capture path itself writes no temporary file. Window/monitor capture cannot be reproduced
+by the portal, and without the extension capture reports an error instead of guessing.
 
 ## ADR-004 — Plain `gtk4-rs` + libadwaita, one window
 
@@ -84,10 +86,13 @@ the Unsloth text Q8. The current official `ggml-org` `main` projector is a mis-u
 cross-modal 0.605. On first start the app flips `clip.has_audio_encoder` to false: the audio
 encoder is 327.6 MB of the 554.7 MB mmproj, is never used, and costs ~0.4 GB VRAM. Video has no
 separate encoder (frames go through vision). If the projector is absent, `embed_image` falls
-back to the screenshot's OCR text.
+back to the image's hidden OCR text.
 
-**Consequences:** v1 is complete for the brief's semantic search. The model footprint is
-341 MB, not 1 GB. The VLM never touches the OCR path.
+**Consequences:** v1 is complete for the brief's semantic search. The downloaded model set is
+about **855 MiB / 896 MB** on disk (310 MB text, 530 MB projector, 30 MB OCR), not 1 GB
+per component.
+Skipping the unused audio encoder saves ~0.4 GB of VRAM; video has no separate encoder. The VLM
+never touches the OCR path.
 
 ## ADR-007 — System ONNX Runtime via `load-dynamic`
 
@@ -148,18 +153,21 @@ include_cursor=false)` by default. Screen uses `screenshot(false)`. Monitor uses
 `get_current_monitor`/`get_monitor_geometry` + `screenshot_area`.
 
 **Consequences:** Matches ShareX/Snipping Tool's main modes without client-side windows.
-HiDPI/multi-monitor must be verified on real hardware in S3.
+Region and OCR work in the real session; window/monitor still need a real-session check after
+keybinding changes. Mixed fractional scaling is not formally verified and must be tested before
+claiming per-monitor HiDPI support.
 
-## ADR-012 — Paste shortcut is still measured
+## ADR-012 — Paste shortcut defaults to Shift+Insert
 
 **Context:** GCH uses Shift+Insert keycodes; Pano uses Ctrl+V keyvals; the brief says Ctrl+V.
 
 **Decision:** Implement both, configurable in the extension schema (`paste-shortcut`). The
 nested key-catcher test showed Shift+Insert works and Ctrl+V via keyvals did not; both now use
-Linux keycodes, and **Shift+Insert is the default**. It works in terminals, GTK and Qt.
+Linux keycodes, and **Shift+Insert is the default**. It works in terminals, GTK and Qt. The
+formal four-app real-session matrix is still not recorded.
 
 **Consequences:** Ctrl+V remains available in the schema, but Shift+Insert is the reliable
-choice for the four-app M2 matrix.
+choice until the four-app matrix proves otherwise.
 
 ## ADR-013 — Secrets filtering at two layers
 
@@ -192,5 +200,22 @@ image. Full-screen capture remains a D-Bus method but has no menu entry or hotke
 clipboard copy fails, or if the extension is not loaded. The manager sees any application's
 copied image, not just clipshot's. Screenshot files remain user-visible in Pictures; the manager
 keeps an independent full-resolution copy so history survives moving or deleting them. The
-database never holds image bytes. Screenshots have two search indexes — FTS over hidden OCR text and an
-image vector — and `embed_image` falls back to the OCR-text vector if the projector is missing.
+database never holds image bytes. Screenshots have two search indexes — FTS over hidden OCR text
+and an image vector — and `embed_image` falls back to the OCR-text vector if the projector is
+missing. The screenshot tool also asks the extension for transient sound + preview feedback;
+that failure is non-fatal.
+
+## ADR-016 — Screenshot feedback and selector retry live in the extension
+
+**Context:** After a capture the user needs confirmation. A GTK popup would be a second window,
+could steal focus, and would not overlay the shell cleanly on Wayland.
+
+**Decision:** `ScreenshotFeedback(png: ay)` asks the extension to play
+`Meta.SoundPlayer.play_from_theme('screen-capture')` and draw a rounded `St.ImageContent`
+preview at the bottom-right of the primary monitor for ~2.4 s. No preview file is written.
+The same full-stage region selector treats a right-click during a left-button drag as "discard
+this rectangle and keep selecting"; Escape still cancels the whole selector.
+
+**Consequences:** The app stays the capture/storage owner while the extension owns transient
+shell UI. Feedback is best-effort: if the extension is old or absent, the screenshot still
+saves and copies. The preview is transient and never enters the database.

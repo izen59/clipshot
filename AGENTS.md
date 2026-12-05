@@ -23,9 +23,9 @@ Operational contract for anyone (human or agent) changing clipshot.
 - **Three separate tools, one process.** Screenshot actions only save a PNG to
   `$XDG_PICTURES_DIR/clipshot` and copy it to the clipboard. They must not insert history rows,
   OCR, or embed. The clipboard manager observes every clipboard change and owns history: it
-  ingests text and images, OCRs images for search only, and embeds them. Never display image OCR
-  text in the manager. The database never holds image bytes: only a thumbnail, the managed path,
-  OCR text and a vector. OCR actions save no image.
+  ingests text and supported raster images (PNG/JPEG/WebP/BMP), OCRs images for search only,
+  and embeds them. Never display image OCR text in the manager. The database never holds image
+  bytes: only a thumbnail, the managed path, OCR text and a vector. OCR actions save no image.
 - **Images are manager-owned.** A copied image gets an independent, byte-for-byte copy at
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving its original format and
   extension. Never hardlink it to `~/Pictures/clipshot`; duplicate storage is intentional so the
@@ -61,12 +61,14 @@ src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
 src/search.rs     FTS query sanitising + reciprocal-rank fusion
 src/secrets.rs    exclusion list + regex/Luhn filters
 src/paths.rs      XDG/model/llama path resolution
-src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode
-src/infer.rs      llama-server discovery/status (embeddings in S4)
+src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode, width policy
+src/infer.rs      llama-server supervision, GPU/CPU offload, text/image embeddings
+src/mmproj.rs     one-time GGUF metadata patch: disable the unused audio encoder
 src/capture.rs    CaptureMode and extension capture proxy
 examples/ocr_probe.rs    dev-only OCR timing/accuracy probe
 examples/embed_probe.rs  dev-only llama-server/vector probe
-extension/        GJS shell extension, settings schema, stylesheet
+extension/        GJS shell extension: hotkeys, selector, clipboard, capture, feedback
+extension/schemas/org.clipshot.keys.gschema.xml   keybindings + paste mode
 scripts/          fetch-models, fetch-llama, install, dev-nested, dev-nested-paste
 packaging/        clipshot.service
 docs/             architecture, decisions, platform, verify, security
@@ -74,7 +76,7 @@ docs/             architecture, decisions, platform, verify, security
 
 ## Build and test
 
-Before GTK dev packages are installed:
+Core checks (no GTK required):
 
 ```bash
 cargo fmt --all -- --check
@@ -83,7 +85,7 @@ cargo test  --lib --no-default-features
 cargo clippy --lib --no-default-features -- -D warnings
 ```
 
-After installing GTK:
+GUI checks (GTK/libadwaita dev packages required):
 
 ```bash
 cargo build --release --features gui
@@ -103,8 +105,9 @@ cargo build --release --features gui
 
 It uses a private D-Bus/Wayland session, temporary app data, and the real models. Ubuntu
 26.04 lacks `/usr/libexec/mutter-devkit`, so the guide's visible `--devkit` shell cannot start;
-the harness uses `--headless --virtual-monitor` and automates screen/window capture + OCR.
-One logout/login is still required for the real session to load changed extension code.
+the harness uses `--headless --virtual-monitor` and automates screen/window capture, clipboard
+image ingestion, the feedback preview, OCR, embeddings and search. One logout/login is still
+required for the real session to load changed extension code.
 
 ## Stage status
 
@@ -112,10 +115,13 @@ One logout/login is still required for the real session to load changed extensio
 |---|---|---|
 | S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | complete |
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
-| S2 | one-window UI, FTS search, paste, pin/forget, thumbnails/preview | implemented; Shift+Insert injection verified; four-app matrix pending |
-| S3 | screenshot/OCR split, local save, image clipboard, PP-OCRv6 | implemented; nested harness passes; real-session region check pending |
-| S4 | EmbeddingGemma-2 text + image vectors + llama-server + RRF + backfill | implemented; image vectors work with pinned mmproj |
+| S2 | one-window UI, hybrid search, paste, pin/forget, thumbnails/preview | implemented; Shift+Insert nested check passes; formal four-app matrix not recorded |
+| S3 | screenshot/OCR tools, clipboard image ingestion, managed image store, PP-OCRv6 | implemented; nested harness passes; real-session region/OCR/retry confirmed |
+| S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
 | S5 | deferred VLM/table action | out of v1 |
+
+Current functionality also includes standalone manager copies of images, screenshot sound +
+preview, right-click retry in the region selector, and a capped image history (500 / 2 GiB).
 
 Definition of done for every stage:
 
@@ -135,7 +141,7 @@ Implemented: `Capture`/`CaptureWindow`/`CaptureScreen`/`CaptureMonitor` (screens
 `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
 `NotifyClipboardChanged`, property `Paused`. Search returns `a(ssd)` (id, text, score).
 
-Planned extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
+Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
 `GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(png: ay)`,
 `ScreenshotFeedback(png: ay)`, `Paste(text)`.
@@ -160,12 +166,14 @@ Never move large images through JSON; D-Bus `ay` is fine.
 
 - Shell screenshot D-Bus (`org.gnome.Shell.Screenshot`) is allowlisted to the portal and
   media-keys daemon. Normal clients and extensions are denied. Use the in-process
-  `Shell.Screenshot` GObject from the extension; portal is the fallback.
+  `Shell.Screenshot` GObject from the extension. The portal fallback is design notes only and
+  is **not implemented**; without the extension, capture fails with an error.
 - `Meta.Selection` is reachable via `global.display.get_selection()` in an extension. Use
   `owner-changed`; `Meta.SelectionType` names are `SELECTION_CLIPBOARD`/`SELECTION_PRIMARY`.
 - `SelectArea` output and `screenshot_area` input are physical stage coordinates; do not
   apply the scale factor twice.
-- GNOME >= 46 rejects an empty portal parent window on the Screenshot portal; pass `wayland:`.
+- If a portal fallback is added later, GNOME >= 46 rejects an empty parent window on the
+  Screenshot portal; pass `wayland:`.
 - GNOME Wayland clipboard copies require a visible window when the app owns the clipboard;
   the extension's `St.Clipboard`/Meta source path avoids that. Paste injection uses
   `Clutter.VirtualInputDevice` with microsecond timestamps.
@@ -182,6 +190,9 @@ Never move large images through JSON; D-Bus `ay` is fine.
   remove this: the unused audio encoder costs ~328 MB of weights / ~0.4 GB VRAM. The patched
   file hash is `6fa5d091…`; `fetch-models.sh` accepts both the Unsloth original and that
   patched hash. Video has no separate encoder, so there is nothing to disable for video.
+- The owner approved clearing GNOME's `show-screenshot-ui` (`Print`), `screenshot`
+  (`Shift+Print`) and `screenshot-window` (`Alt+Print`) bindings so clipshot can use them. If a
+  GNOME update restores them, re-run the `gsettings` commands in `docs/PLATFORM.md`.
 - The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
   manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
   their self-write suppression.
