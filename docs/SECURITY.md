@@ -49,10 +49,10 @@ secrets.
 
 - Text entries: the text, source app, timestamp, SHA-256.
 - Image entries: a downscaled thumbnail (WebP), manager-owned full-resolution path, OCR text,
-  source app, timestamp, SHA-256. The OCR text is used for search, shown as a truncated preview
-  in image rows, shown in full on **More Info**, and copyable through **Copy text (OCR)**. It is
-  never logged. Full image bytes are **not** stored in SQLite; the full-resolution file lives at
-  the manager-owned path below.
+  source app, timestamp, SHA-256. The OCR text is stored in SQLite and used for search, shown as a
+  truncated preview in image rows, shown in full on **More Info**, and copyable through **Copy
+  text (OCR)**. It is not written to the journal or application log output. Full image bytes are
+  **not** stored in SQLite; the full-resolution file lives at the manager-owned path below.
 - The manager writes an independent, byte-for-byte copy to
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (file `0600`, directory `0700`), preserving the
   original format. Writes use a private temporary file, fsync and rename; startup and post-ingest
@@ -67,7 +67,7 @@ secrets.
 - Audio is not used; the app disables the mmproj audio encoder so it is not loaded.
 - Vectors: 256 little-endian f32 values per item. Image vectors are image embeddings from
   the pinned EmbeddingGemma-2 projector; if it is absent, the stored OCR text is embedded
-  instead. OCR text is never logged.
+  instead. OCR text is read from SQLite for these operations; it is not written to log output.
 
 ## At rest
 
@@ -78,6 +78,9 @@ secrets.
   cipher without an explicit product decision.
 
 ## Logging
+
+Storing data in SQLite, FTS or vectors is not logging. `Search` reads OCR text from SQLite; it
+does not print it. The rules below apply to stderr, journald and application log files.
 
 Allowed: item IDs, counts, byte sizes, file paths, model/runtime status, D-Bus method names,
 timings, source app *names* (not contents), error messages that do not embed clipboard text.
@@ -175,15 +178,15 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   They are shown only in the user-initiated **More Info** page, never sent over the network, and
   removed by clearing the feature. Clearing invalidates in-flight generation, deletes caption
   vectors with their caption, and turns automatic descriptions off so they cannot immediately
-  return. OCR text is visible only in the manager rows/More Info and is never logged. Action
-  results are shown only in the user-initiated preview and copied only on request.
+  return. OCR text is visible only in the manager rows/More Info and is not written to log output.
+  Action results are shown only in the user-initiated preview and copied only on request.
 - The VLM child only talks to `127.0.0.1`; it adds no network egress.
 
 ## Image preview
 
 - Copy image uses the normal extension clipboard path; a full image keeps its original
   bytes/format (so it dedupes by SHA) and a crop is encoded as PNG (creating a new image row).
-  Clipboard bytes are never logged.
+  Clipboard bytes are not written to log output.
 - Save As writes only to the user-selected path and refuses the manager-owned image path; it does
   not modify history or the managed copy.
 - Crop/save encoding runs off the GTK thread and logs only item IDs, paths on failure, and error
