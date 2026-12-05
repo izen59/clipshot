@@ -63,6 +63,8 @@ pub struct Item {
     pub thumb: Option<Vec<u8>>,
     pub path: Option<String>,
     pub pinned: bool,
+    /// True when a semantic-search vector exists for this row.
+    pub embedded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +209,8 @@ impl Db {
     ) -> Result<Vec<Item>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
-            "SELECT id, ts, source_app, kind, text, pinned, thumb, path
+            "SELECT id, ts, source_app, kind, text, pinned, thumb, path,
+                    EXISTS(SELECT 1 FROM vectors v WHERE v.item_id = items.id) AS embedded
              FROM items
              WHERE (?1 IS NULL OR kind = ?1)
                AND (?2 = 0 OR pinned = 1)
@@ -237,7 +240,8 @@ impl Db {
 
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
-            "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned, i.thumb, i.path
+            "SELECT i.id, i.ts, i.source_app, i.kind, i.text, i.pinned, i.thumb, i.path,
+                    EXISTS(SELECT 1 FROM vectors v WHERE v.item_id = i.id) AS embedded
              FROM items_fts
              JOIN items i ON i.id = items_fts.rowid
              WHERE items_fts MATCH ?1
@@ -361,7 +365,9 @@ impl Db {
     pub fn items_by_ids(&self, ids: &[i64]) -> Result<Vec<Item>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
-            "SELECT id, ts, source_app, kind, text, pinned, thumb, path FROM items WHERE id = ?1",
+            "SELECT id, ts, source_app, kind, text, pinned, thumb, path,
+                    EXISTS(SELECT 1 FROM vectors v WHERE v.item_id = items.id) AS embedded
+             FROM items WHERE id = ?1",
         )?;
         let mut items = Vec::with_capacity(ids.len());
 
@@ -382,6 +388,14 @@ impl Db {
                 params![id],
                 |_| Ok(()),
             )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn item_exists(&self, id: i64) -> Result<bool> {
+        let conn = self.connection()?;
+        Ok(conn
+            .query_row("SELECT 1 FROM items WHERE id = ?1", params![id], |_| Ok(()))
             .optional()?
             .is_some())
     }
@@ -416,6 +430,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         pinned: row.get::<_, i64>(5)? != 0,
         thumb: row.get(6)?,
         path: row.get(7)?,
+        embedded: row.get::<_, i64>(8)? != 0,
     })
 }
 
@@ -596,6 +611,22 @@ mod tests {
     }
 
     #[test]
+    fn items_expose_the_embedded_flag() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db.insert_text("alpha", None).unwrap();
+
+        assert!(!db.recent(10).unwrap()[0].embedded);
+        assert!(db.item_exists(id).unwrap());
+
+        db.set_vector(id, &[1.0, 0.0]).unwrap();
+        assert!(db.recent(10).unwrap()[0].embedded);
+        assert!(db.items_by_ids(&[id]).unwrap()[0].embedded);
+
+        db.forget(id).unwrap();
+        assert!(!db.item_exists(id).unwrap());
+    }
+
+    #[test]
     fn backfill_candidates_skip_embedded_items() {
         let db = Db::open_in_memory().unwrap();
         let (a, _) = db.insert_text("alpha", None).unwrap();
@@ -650,6 +681,7 @@ mod tests {
             thumb: None,
             path: None,
             pinned: false,
+            embedded: false,
         };
         assert_eq!(item.display_text(), "[image]");
 

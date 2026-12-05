@@ -240,3 +240,22 @@ explicit action that sets the clipboard without pasting.
 The preview page replaces the list while open, so another item cannot be selected until the
 user goes back. A missing image falls back to the stored thumbnail or an unavailable state.
 Image OCR text is never shown.
+
+## ADR-018 — Embedding status is event-driven, not polled
+
+**Context:** The manager should show that a new screenshot or text item is not searchable yet
+while its embedding is being computed. Polling the model or a percentage bar would be fake
+progress. Marking every unindexed row with an indefinite spinner would be worse after a restart.
+
+**Decision:** The `vectors` table is the durable source of truth; `Item.embedded` is computed
+with `EXISTS` in the history queries. `AppHandle` keeps an in-memory `EmbeddingState` map only
+for work that is in flight or failed in this process. `embed_item`/`embed_image_item` send
+`UiCommand::EmbeddingChanged { id, state }` when a task starts and finishes; the UI updates the
+row badge and the footer in place. States are `Indexing`, `Ready` (hidden), `Failed` and
+`Not indexed`. The footer shows active indexing or failed counts; the row keeps its selection
+and scroll position because no full list rebuild is needed.
+
+**Consequences:** No polling, no invented percentages, and no endless spinner after a restart.
+A failed or interrupted item remains `Not indexed` rather than pretending to be searchable.
+Status in the map is process-local by design; the database flag survives restarts and is what
+the list uses when it is rebuilt. A later copy or `--backfill` can retry indexing.

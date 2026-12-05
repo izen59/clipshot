@@ -141,6 +141,9 @@ Also verify:
 - Esc hides the window and leaves the clipboard unchanged;
 - clicking another window hides the popup (focus-out) without pasting.
 
+If focus or paste fails on 1+ apps, stop and switch to the shell-native quick-picker fallback
+described in ADR-004. Do not paper over it with delays.
+
 ### Clipboard manager window
 
 1. `Super+Shift+V`: the search field is focused and the first row is selected.
@@ -162,8 +165,17 @@ Also verify:
 10. Switch the system between light and dark style; text, selection, chips and previews stay
     readable.
 
-If focus or paste fails on 1+ apps, stop and switch to the shell-native quick-picker fallback
-described in ADR-004. Do not paper over it with delays.
+### Embedding status
+
+1. Copy a large image or take a screenshot, then open the manager immediately. The new row shows
+   `Indexing…` with a small spinner and the footer says `Indexing 1 item…`; both clear when the
+   vector is stored. The row stays in place and keeps its selection.
+2. Point `CLIPSHOT_MODEL_DIR` at a directory with no embedder and copy an image. The row shows
+   `Index failed`, the footer says `1 item not searchable`, and keyword search still works.
+3. A row with no vector and no active task shows `Not indexed`. Restart the app while a row is
+   unindexed; it must show `Not indexed`, not a spinner that never stops.
+4. Confirm the status changes without the list jumping: the selected row stays selected and the
+   scroll position is stable.
 
 ## 5. S3 — capture + OCR
 

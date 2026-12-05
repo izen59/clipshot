@@ -123,7 +123,7 @@ required for the real session to load changed extension code.
 Current functionality also includes standalone manager copies of images, screenshot sound +
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), and
 the manager window with hybrid search, All/Text/Images/Pinned filters, row actions,
-in-window text/image previews, a pause banner and empty states.
+in-window text/image previews, a pause banner, empty states and per-item embedding status.
 
 Definition of done for every stage:
 

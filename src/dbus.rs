@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,6 +19,14 @@ const MAX_IMAGE_ITEMS: usize = 500;
 const MAX_IMAGE_STORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const IMAGE_FORMATS: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingState {
+    Ready,
+    Indexing,
+    Failed,
+    NotIndexed,
+}
+
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     ShowHistory(Option<String>),
@@ -29,6 +38,7 @@ pub enum UiCommand {
     Refresh,
     SearchResults { generation: u64, items: Vec<Item> },
     SearchFailed { generation: u64 },
+    EmbeddingChanged { id: i64, state: EmbeddingState },
     Quit,
 }
 
@@ -42,6 +52,7 @@ pub struct AppHandle {
     runtime: tokio::runtime::Handle,
     paused: Arc<AtomicBool>,
     last_written: Arc<Mutex<Option<(String, Instant)>>>,
+    embedding: Arc<Mutex<HashMap<i64, EmbeddingState>>>,
 }
 
 impl AppHandle {
@@ -62,12 +73,72 @@ impl AppHandle {
             runtime,
             paused: Arc::new(AtomicBool::new(false)),
             last_written: Arc::new(Mutex::new(None)),
+            embedding: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     fn send(&self, command: UiCommand) {
         if self.tx.send(command).is_err() {
             eprintln!("clipshot: UI command channel is closed");
+        }
+    }
+
+    /// Current embedding state for a row. The DB flag is the durable source of
+    /// truth; the in-memory map only adds work that is in flight or failed in
+    /// this process.
+    pub fn embedding_state(&self, id: i64, embedded: bool) -> EmbeddingState {
+        if let Ok(map) = self.embedding.lock() {
+            if let Some(state) = map.get(&id) {
+                return *state;
+            }
+        }
+        if embedded {
+            EmbeddingState::Ready
+        } else {
+            EmbeddingState::NotIndexed
+        }
+    }
+
+    /// (indexing, failed) counts for the footer status.
+    pub fn embedding_summary(&self) -> (usize, usize) {
+        let Ok(map) = self.embedding.lock() else {
+            return (0, 0);
+        };
+        let indexing = map
+            .values()
+            .filter(|state| **state == EmbeddingState::Indexing)
+            .count();
+        let failed = map
+            .values()
+            .filter(|state| **state == EmbeddingState::Failed)
+            .count();
+        (indexing, failed)
+    }
+
+    fn begin_embedding(&self, id: i64) {
+        if let Ok(mut map) = self.embedding.lock() {
+            map.insert(id, EmbeddingState::Indexing);
+        }
+        self.send(UiCommand::EmbeddingChanged {
+            id,
+            state: EmbeddingState::Indexing,
+        });
+    }
+
+    fn finish_embedding(&self, id: i64, state: EmbeddingState) {
+        if let Ok(mut map) = self.embedding.lock() {
+            if state == EmbeddingState::Ready {
+                map.remove(&id);
+            } else {
+                map.insert(id, state);
+            }
+        }
+        self.send(UiCommand::EmbeddingChanged { id, state });
+    }
+
+    fn clear_embedding(&self, id: i64) {
+        if let Ok(mut map) = self.embedding.lock() {
+            map.remove(&id);
         }
     }
 
@@ -382,6 +453,7 @@ impl AppHandle {
 
     pub fn forget(&self, id: i64) -> anyhow::Result<()> {
         let path = self.db.forget(id)?;
+        self.clear_embedding(id);
         if let Some(path) = path {
             remove_managed_image(&self.paths, &path);
         }
@@ -389,29 +461,38 @@ impl AppHandle {
     }
 
     fn embed_image_item(&self, id: i64, bytes: Vec<u8>, mime: String, text: Option<String>) {
+        self.begin_embedding(id);
         let db = self.db.clone();
         let infer = self.infer.clone();
+        let handle = self.clone();
         self.runtime.spawn(async move {
             match infer.embed_image(&bytes, &mime).await {
-                Ok(vector) => {
-                    if let Err(error) = db.set_vector(id, &vector) {
+                Ok(vector) => match db.set_vector(id, &vector) {
+                    Ok(()) => finish_embedding_task(&db, &handle, id, EmbeddingState::Ready),
+                    Err(error) => {
                         eprintln!("clipshot: storing image vector failed: {error}");
+                        finish_embedding_task(&db, &handle, id, EmbeddingState::Failed);
                     }
-                }
+                },
                 Err(error) => {
                     eprintln!("clipshot: image embedding unavailable ({error}); using OCR text");
-                    if let Some(text) = text {
-                        match infer.embed_document(&text).await {
-                            Ok(vector) => {
-                                if let Err(error) = db.set_vector(id, &vector) {
-                                    eprintln!(
-                                        "clipshot: storing OCR fallback vector failed: {error}"
-                                    );
-                                }
+                    let Some(text) = text else {
+                        finish_embedding_task(&db, &handle, id, EmbeddingState::Failed);
+                        return;
+                    };
+                    match infer.embed_document(&text).await {
+                        Ok(vector) => match db.set_vector(id, &vector) {
+                            Ok(()) => {
+                                finish_embedding_task(&db, &handle, id, EmbeddingState::Ready)
                             }
                             Err(error) => {
-                                eprintln!("clipshot: text embedding failed: {error}");
+                                eprintln!("clipshot: storing OCR fallback vector failed: {error}");
+                                finish_embedding_task(&db, &handle, id, EmbeddingState::Failed);
                             }
+                        },
+                        Err(error) => {
+                            eprintln!("clipshot: text embedding failed: {error}");
+                            finish_embedding_task(&db, &handle, id, EmbeddingState::Failed);
                         }
                     }
                 }
@@ -499,22 +580,39 @@ impl AppHandle {
     }
 
     fn embed_item(&self, id: i64, text: String) {
+        self.begin_embedding(id);
         let db = self.db.clone();
         let infer = self.infer.clone();
+        let handle = self.clone();
         self.runtime.spawn(async move {
             match infer.embed_document(&text).await {
-                Ok(vector) => {
-                    if let Err(error) = db.set_vector(id, &vector) {
+                Ok(vector) => match db.set_vector(id, &vector) {
+                    Ok(()) => finish_embedding_task(&db, &handle, id, EmbeddingState::Ready),
+                    Err(error) => {
                         eprintln!("clipshot: storing vector for item {id} failed: {error}");
+                        finish_embedding_task(&db, &handle, id, EmbeddingState::Failed);
                     }
+                },
+                Err(error) => {
+                    eprintln!("clipshot: embedding item {id} unavailable: {error}");
+                    finish_embedding_task(&db, &handle, id, EmbeddingState::Failed);
                 }
-                Err(error) => eprintln!("clipshot: embedding item {id} unavailable: {error}"),
             }
         });
     }
 
     pub fn db(&self) -> &Arc<Db> {
         &self.db
+    }
+}
+
+/// Resolve an embedding task without leaving a stale "indexing" entry when the
+/// row was forgotten while the model was still working.
+fn finish_embedding_task(db: &Db, handle: &AppHandle, id: i64, state: EmbeddingState) {
+    if db.item_exists(id).unwrap_or(false) {
+        handle.finish_embedding(id, state);
+    } else {
+        handle.clear_embedding(id);
     }
 }
 

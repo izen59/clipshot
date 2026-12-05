@@ -187,6 +187,10 @@ matches appear first, then the hybrid embedding ranking updates the list when it
 - **Pause:** the header pause button stops recording and shows a banner with Resume.
 - **Empty states:** the window explains an empty history, an empty filter or a search with no
   matches, with Clear Search or Show All Items actions.
+- **Indexing status:** a new row shows a small spinner and `Indexing…` while its semantic vector
+  is being created, `Index failed` if embedding fails, and `Not indexed` when no vector exists.
+  The footer mirrors active/failed work. This is event-driven — there is no polling or fake
+  progress — and `Indexing…` disappears as soon as the vector is stored.
 - **Feedback:** pin, copy, forget and pause actions show a short toast.
 
 ## Docs

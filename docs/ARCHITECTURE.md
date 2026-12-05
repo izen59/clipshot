@@ -196,6 +196,11 @@ second navigation page, so there is no second window and no dialog stacking.
   search field is empty.
 - A text preview shows the full stored text with a Copy action. An image preview reads the
   manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
+- Indexing status is not polled. `Item.embedded` is derived from the `vectors` table, and
+  `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
+  `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
+  starts and finishes; the row badge and footer update in place. A restart turns unfinished
+  rows into `Not indexed` instead of leaving a permanent spinner.
 
 ## Storage
 

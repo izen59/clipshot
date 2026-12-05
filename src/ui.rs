@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -7,7 +8,7 @@ use gtk::glib;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use clipshot::db::{Db, Item};
-use clipshot::dbus::{AppHandle, UiCommand};
+use clipshot::dbus::{AppHandle, EmbeddingState, UiCommand};
 
 const LIMIT: u32 = 100;
 
@@ -104,6 +105,12 @@ button.clipshot-filter.clipshot-active:hover {
 .clipshot-pinned {
   color: @accent_color;
 }
+.clipshot-index-status {
+  color: alpha(@theme_fg_color, 0.62);
+}
+.clipshot-index-failed {
+  color: @warning_color;
+}
 .clipshot-row-menu {
   color: @theme_fg_color;
   opacity: 0.55;
@@ -180,11 +187,20 @@ struct Ui {
     filter_images: gtk::ToggleButton,
     filter_pinned: gtk::ToggleButton,
     items: RefCell<Vec<Item>>,
+    embedding_badges: RefCell<HashMap<i64, EmbeddingBadge>>,
     generation: Cell<u64>,
     filter: Cell<Filter>,
     paused: Cell<bool>,
+    search_pending: Cell<bool>,
     db: Arc<Db>,
     handle: AppHandle,
+}
+
+#[derive(Clone)]
+struct EmbeddingBadge {
+    container: gtk::Box,
+    spinner: gtk::Spinner,
+    label: gtk::Label,
 }
 
 pub fn build(
@@ -358,9 +374,11 @@ pub fn build(
         filter_images,
         filter_pinned,
         items: RefCell::new(Vec::new()),
+        embedding_badges: RefCell::new(HashMap::new()),
         generation: Cell::new(0),
         filter: Cell::new(Filter::All),
         paused: Cell::new(handle.paused()),
+        search_pending: Cell::new(false),
         db,
         handle,
     });
@@ -419,6 +437,14 @@ pub fn build(
                         ui_for_commands.stop_search_indicator();
                     }
                 }
+                UiCommand::EmbeddingChanged { id, state } => {
+                    let badge = ui_for_commands.embedding_badges.borrow().get(&id).cloned();
+                    if let Some(badge) = badge {
+                        set_embedding_badge(&badge, state);
+                    }
+                    ui_for_commands.update_footer_status();
+                    ui_for_commands.sync_activity_indicator();
+                }
                 UiCommand::Quit => {
                     app_for_commands.quit();
                     break;
@@ -470,7 +496,7 @@ impl Ui {
             let weak = Rc::downgrade(self);
             self.list.connect_selected_rows_changed(move |_| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.update_hint();
+                    ui.update_footer_status();
                     ui.update_selection_styles();
                 }
             });
@@ -667,13 +693,26 @@ impl Ui {
     }
 
     fn start_search_indicator(&self) {
-        self.spinner.set_visible(true);
-        self.spinner.start();
+        self.search_pending.set(true);
+        self.sync_activity_indicator();
     }
 
     fn stop_search_indicator(&self) {
-        self.spinner.stop();
-        self.spinner.set_visible(false);
+        self.search_pending.set(false);
+        self.sync_activity_indicator();
+    }
+
+    /// The footer spinner covers both hybrid search and item indexing.
+    fn sync_activity_indicator(&self) {
+        let (indexing, _) = self.handle.embedding_summary();
+        let active = self.search_pending.get() || indexing > 0;
+        if active {
+            self.spinner.set_visible(true);
+            self.spinner.start();
+        } else {
+            self.spinner.stop();
+            self.spinner.set_visible(false);
+        }
     }
 
     fn set_filter(self: &Rc<Self>, filter: Filter) {
@@ -697,11 +736,13 @@ impl Ui {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
+        self.embedding_badges.borrow_mut().clear();
 
         if found.is_empty() {
             *self.items.borrow_mut() = Vec::new();
             self.update_count(0);
             self.show_empty_state();
+            self.update_footer_status();
             return;
         }
 
@@ -725,7 +766,32 @@ impl Ui {
             self.scroll_to_row(&row);
         }
         self.update_selection_styles();
-        self.update_hint();
+        self.update_footer_status();
+    }
+
+    fn embedding_badge(&self, item: &Item) -> EmbeddingBadge {
+        let container = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        container.set_valign(gtk::Align::Center);
+        container.add_css_class("clipshot-index-status");
+
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(12, 12);
+        spinner.set_valign(gtk::Align::Center);
+
+        let label = gtk::Label::new(None);
+        label.add_css_class("caption");
+        label.add_css_class("clipshot-index-status");
+
+        container.append(&spinner);
+        container.append(&label);
+
+        let badge = EmbeddingBadge {
+            container,
+            spinner,
+            label,
+        };
+        set_embedding_badge(&badge, self.handle.embedding_state(item.id, item.embedded));
+        badge
     }
 
     fn row_for(self: &Rc<Self>, item: &Item) -> gtk::ListBoxRow {
@@ -777,6 +843,10 @@ impl Ui {
             pinned.append(&label);
             meta.append(&pinned);
         }
+
+        let badge = self.embedding_badge(item);
+        meta.append(&badge.container);
+        self.embedding_badges.borrow_mut().insert(item.id, badge);
 
         body.append(&meta);
         content.append(&body);
@@ -1243,7 +1313,22 @@ impl Ui {
         self.count.set_text(&format!("{n} {noun}{plural}{paused}"));
     }
 
-    fn update_hint(&self) {
+    fn update_footer_status(&self) {
+        let (indexing, failed) = self.handle.embedding_summary();
+        if indexing > 0 {
+            let plural = if indexing == 1 { "" } else { "s" };
+            self.hint
+                .set_text(&format!("Indexing {indexing} item{plural}…"));
+        } else if failed > 0 {
+            let plural = if failed == 1 { "" } else { "s" };
+            self.hint
+                .set_text(&format!("{failed} item{plural} not searchable"));
+        } else {
+            self.update_hint_text();
+        }
+    }
+
+    fn update_hint_text(&self) {
         let image = self
             .selected_item()
             .map(|item| item.kind == "image")
@@ -1400,6 +1485,50 @@ fn chip(label: &str) -> gtk::ToggleButton {
     button.set_has_frame(false);
     button.add_css_class("clipshot-filter");
     button
+}
+
+fn set_embedding_badge(badge: &EmbeddingBadge, state: EmbeddingState) {
+    match state {
+        EmbeddingState::Ready => {
+            badge.spinner.stop();
+            badge.spinner.set_visible(false);
+            badge.container.set_tooltip_text(None);
+            badge.container.set_visible(false);
+        }
+        EmbeddingState::Indexing => {
+            badge.container.set_visible(true);
+            badge.spinner.set_visible(true);
+            badge.spinner.start();
+            badge.label.set_text("Indexing…");
+            badge.label.remove_css_class("clipshot-index-failed");
+            badge.container.remove_css_class("clipshot-index-failed");
+            badge
+                .container
+                .set_tooltip_text(Some("Creating the semantic search vector"));
+        }
+        EmbeddingState::Failed => {
+            badge.container.set_visible(true);
+            badge.spinner.stop();
+            badge.spinner.set_visible(false);
+            badge.label.set_text("Index failed");
+            badge.label.add_css_class("clipshot-index-failed");
+            badge.container.add_css_class("clipshot-index-failed");
+            badge.container.set_tooltip_text(Some(
+                "Semantic search indexing failed; keyword search still works",
+            ));
+        }
+        EmbeddingState::NotIndexed => {
+            badge.container.set_visible(true);
+            badge.spinner.stop();
+            badge.spinner.set_visible(false);
+            badge.label.set_text("Not indexed");
+            badge.label.remove_css_class("clipshot-index-failed");
+            badge.container.remove_css_class("clipshot-index-failed");
+            badge
+                .container
+                .set_tooltip_text(Some("No semantic search vector yet"));
+        }
+    }
 }
 
 fn type_icon(name: &str) -> gtk::Box {
