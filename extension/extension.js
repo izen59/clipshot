@@ -1002,19 +1002,23 @@ class ClipshotIndicator extends PanelMenu.Button {
   }
 
   _capture(method) {
-    this._closeMenus();
+    // A region selection works over an open panel menu and should not close
+    // it; window/monitor captures would include the menu, so close it first.
+    if (method !== 'Capture')
+      this._closeMenus();
     // Interactive selection can take a while; do not use the short default.
     this._callApp(method, null, 120_000);
   }
 
   _ocr() {
-    this._closeMenus();
+    // OCR may target text inside quick settings or the notification popover.
+    // Keep the menu open; the region selector runs above it.
     this._callApp('OcrRegion', null, 120_000);
   }
 
   _closeMenus() {
-    // A top-bar/app-indicator menu holds a modal grab in POPUP action mode.
-    // Close it so the manager window can focus and captures do not include it.
+    // Window/monitor captures and the manager window need the menu gone:
+    // its modal grab and pixels would otherwise interfere.
     const menu = Main.panel.menuManager?.activeMenu;
     if (menu?.isOpen)
       menu.close(BoxPointer.PopupAnimation.NONE);

@@ -331,9 +331,11 @@ OCR region, then Clipboard Manager and Quit. There is no full-screen item, no Pa
 W/F/M/O shortcut. Pause recording is only in the manager window header.
 
 Hotkeys with a menu open: open quick settings, the notification list, or an app-indicator menu
-(clipshot, Steam, 1Password, etc.) and press `Super+Shift+V`, `Super+Shift+T` and `Print`. Each
-shortcut must still fire while the menu/popover is open; the menu must close and the manager
-window (or capture selector) must take focus. GNOME sets the action mode to
+and press `Super+Shift+V`, `Super+Shift+T` and `Print`. Each shortcut must still fire while the
+menu/popover is open. For `Super+Shift+V`, the menu must close and the manager window must take
+focus. For `Print` and `Super+Shift+T`, the menu must stay open behind the selector and must still
+be open after selection; a region screenshot must contain the menu pixels and OCR must read text
+inside it. Window/monitor captures still close the menu first. GNOME sets the action mode to
 `Shell.ActionMode.POPUP` for those menus; omitting `POPUP` from the keybinding registration
 makes every clipshot hotkey silently dead until the menu closes.
 
@@ -349,8 +351,10 @@ release, then drag a new region normally. Escape still cancels the whole selecto
 
 Capture checks:
 
-1. Screenshot region: `Print`, drag around a paragraph.
-   - the selection overlay appears;
+1. Screenshot region: with quick settings or the notification list open, press `Print`, then
+   drag around a paragraph.
+   - the selection overlay appears above the open menu;
+   - the menu stays open behind the overlay and remains open after the drag;
    - the system screenshot sound plays;
    - a small preview of the captured image appears bottom-right and fades after ~2.4 s;
    - the clipboard contains `image/png` (paste the image into a document);
@@ -365,7 +369,9 @@ Capture checks:
    - focus returns to the app you were in.
 2. Non-screenshot image: copy an image in Firefox/Nautilus. A manager row appears with no
    Pictures file, and its full-resolution copy is under `~/.local/share/clipshot/images`.
-3. OCR region: `Super+Shift+T`, drag around a paragraph.
+3. OCR region: with quick settings or the notification list open, press `Super+Shift+T`, drag
+   around text inside the menu.
+   - the menu stays open behind the selector and after OCR completes;
    - the clipboard contains the text;
    - a short confirmation sound plays after the text is on the clipboard (not when the drag
      ends);

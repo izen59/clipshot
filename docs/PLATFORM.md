@@ -103,10 +103,19 @@ Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
 
 `POPUP` is required: GNOME Shell sets the action mode to `Shell.ActionMode.POPUP` while a
 top-bar menu, notification/control-center popover or app-indicator menu is open. Without it,
-every clipshot hotkey silently stops working until the menu is closed. The extension also closes
-`Main.panel.menuManager.activeMenu` before acting so the menu's modal grab cannot keep the new
-window (or capture selector) from receiving focus. Verified in the nested shell with quick
-settings, the date/notification menu and the clipshot panel menu open.
+every clipshot hotkey silently stops working until the menu is closed.
+
+Capture modes differ on purpose:
+
+- **Screenshot region and OCR region** leave the active panel menu open. The selector is a
+  higher modal grab, runs above the menu, and the menu remains open after the selection.
+  Screenshots therefore include the menu pixels, and OCR can target text inside quick settings or
+  the notification list. Verified in the nested shell with both quick settings and the
+  notification/date menu open: selector and menu coexist, the menu survives both actions, and the
+  captured PNG contains the menu text.
+- **Screenshot window/monitor and the clipboard manager** close
+  `Main.panel.menuManager.activeMenu` first, because the menu's pixels or modal grab would
+  interfere with that action.
 
 Default shortcuts: `Print` (region), `Shift+Print` (window), `Alt+Print` (monitor),
 `Super+Shift+T` (OCR), `Super+Shift+V` (clipboard manager). `Super+V` is already the message tray.
