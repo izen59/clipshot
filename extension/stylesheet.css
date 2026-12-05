@@ -1,5 +1,5 @@
 .clipshot-panel-icon {
-  icon-size: 1.091em;
+  icon-size: 1.2em;
 }
 
 /* The theme gives status icons extra padding/margin and panel buttons a wide
@@ -11,8 +11,8 @@
 }
 
 #panel .panel-button.clipshot-panel-button {
-  -natural-hpadding: 4px;
-  -minimum-hpadding: 4px;
+  -natural-hpadding: 6px;
+  -minimum-hpadding: 6px;
 }
 
 .clipshot-dim {
