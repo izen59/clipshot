@@ -807,7 +807,8 @@ class ClipshotIndicator extends PanelMenu.Button {
 
     this.add_style_class_name('clipshot-panel-button');
     this.set_x_align(Clutter.ActorAlign.CENTER);
-    this.set_y_align(Clutter.ActorAlign.CENTER);
+    this.set_y_align(Clutter.ActorAlign.FILL);
+    this.set_y_expand(true);
     const icon = new St.Icon({
       icon_name: 'org.clipshot.App-symbolic',
       style_class: 'system-status-icon clipshot-panel-icon',
