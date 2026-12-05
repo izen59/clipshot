@@ -28,6 +28,7 @@ pub enum UiCommand {
     Forget(String),
     Refresh,
     SearchResults { generation: u64, items: Vec<Item> },
+    SearchFailed { generation: u64 },
     Quit,
 }
 
@@ -144,6 +145,18 @@ impl AppHandle {
         runtime.spawn(async move {
             if let Err(error) = call_extension_paste(&text).await {
                 eprintln!("clipshot: paste via extension failed: {error}");
+            }
+        });
+    }
+
+    /// Copy text without restoring focus or injecting a paste. Used by the
+    /// manager's explicit Copy action and the text preview.
+    pub fn copy_text(&self, text: String) {
+        self.mark_written(&text);
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = handle.set_clipboard_text(&text).await {
+                eprintln!("clipshot: copy via extension failed: {error}");
             }
         });
     }
@@ -463,13 +476,16 @@ impl AppHandle {
     pub fn request_search(&self, query: String, generation: u64) {
         let handle = self.clone();
         self.runtime.spawn(async move {
-            match handle.search_items(&query, 50).await {
+            match handle.search_items(&query, 100).await {
                 Ok(items) => {
                     let _ = handle
                         .tx
                         .send(UiCommand::SearchResults { generation, items });
                 }
-                Err(error) => eprintln!("clipshot: search failed: {error}"),
+                Err(error) => {
+                    eprintln!("clipshot: search failed: {error}");
+                    let _ = handle.tx.send(UiCommand::SearchFailed { generation });
+                }
             }
         });
     }

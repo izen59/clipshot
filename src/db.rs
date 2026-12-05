@@ -195,21 +195,44 @@ impl Db {
     }
 
     pub fn recent(&self, limit: u32) -> Result<Vec<Item>> {
+        self.recent_filtered(limit, None, false)
+    }
+
+    /// Recent rows, optionally restricted to one kind or to pinned rows only.
+    pub fn recent_filtered(
+        &self,
+        limit: u32,
+        kind: Option<&str>,
+        pinned_only: bool,
+    ) -> Result<Vec<Item>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT id, ts, source_app, kind, text, pinned, thumb, path
              FROM items
+             WHERE (?1 IS NULL OR kind = ?1)
+               AND (?2 = 0 OR pinned = 1)
              ORDER BY pinned DESC, ts DESC
-             LIMIT ?1",
+             LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![limit], row_to_item)?;
+        let rows = stmt.query_map(params![kind, i64::from(pinned_only), limit], row_to_item)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
 
     pub fn search_fts(&self, query: &str, limit: u32) -> Result<Vec<Item>> {
+        self.search_fts_filtered(query, limit, None, false)
+    }
+
+    /// FTS search with the same optional kind/pinned restriction as the history list.
+    pub fn search_fts_filtered(
+        &self,
+        query: &str,
+        limit: u32,
+        kind: Option<&str>,
+        pinned_only: bool,
+    ) -> Result<Vec<Item>> {
         let Some(query) = search::fts_query(query) else {
-            return self.recent(limit);
+            return self.recent_filtered(limit, kind, pinned_only);
         };
 
         let conn = self.connection()?;
@@ -218,10 +241,15 @@ impl Db {
              FROM items_fts
              JOIN items i ON i.id = items_fts.rowid
              WHERE items_fts MATCH ?1
+               AND (?2 IS NULL OR i.kind = ?2)
+               AND (?3 = 0 OR i.pinned = 1)
              ORDER BY bm25(items_fts), i.pinned DESC, i.ts DESC
-             LIMIT ?2",
+             LIMIT ?4",
         )?;
-        let rows = stmt.query_map(params![query, limit], row_to_item)?;
+        let rows = stmt.query_map(
+            params![query, kind, i64::from(pinned_only), limit],
+            row_to_item,
+        )?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
@@ -438,6 +466,55 @@ mod tests {
         let items = db.recent(10).unwrap();
         assert_eq!(items[0].text.as_deref(), Some("second"));
         assert_eq!(items[1].text.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn recent_filters_by_kind_and_pinned() {
+        let db = Db::open_in_memory().unwrap();
+        let (text_id, _) = db.insert_text("plain text", None).unwrap();
+        let (image_id, _) = db
+            .insert_image("hash", Some(b"thumb"), None, None, Some("/tmp/x.png"))
+            .unwrap();
+        db.set_pinned(image_id, true).unwrap();
+
+        let images = db.recent_filtered(10, Some("image"), false).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].id, image_id);
+
+        let texts = db.recent_filtered(10, Some("text"), false).unwrap();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].id, text_id);
+
+        let pinned = db.recent_filtered(10, None, true).unwrap();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].id, image_id);
+    }
+
+    #[test]
+    fn fts_filters_by_kind() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_text("alpha text", None).unwrap();
+        let (image_id, _) = db
+            .insert_image(
+                "hash",
+                Some(b"thumb"),
+                Some("alpha image"),
+                None,
+                Some("/tmp/x.png"),
+            )
+            .unwrap();
+
+        let images = db
+            .search_fts_filtered("alpha", 10, Some("image"), false)
+            .unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].id, image_id);
+
+        let texts = db
+            .search_fts_filtered("alpha", 10, Some("text"), false)
+            .unwrap();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].text.as_deref(), Some("alpha text"));
     }
 
     #[test]

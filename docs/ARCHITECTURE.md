@@ -173,6 +173,30 @@ keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the 
 - FTS results are shown immediately; semantic results update when the embedder answers.
 - If the embedder is absent or cannot start, search remains FTS-only. Never refuse to start.
 
+## Clipboard manager UI
+
+One `AdwApplicationWindow` contains one `AdwNavigationView`. The main page holds the header bar
+(pause and menu), search entry, filter chips, history list and footer. A preview is pushed as a
+second navigation page, so there is no second window and no dialog stacking.
+
+- The list is a `GtkListBox`. Text rows show a two-line preview and a type icon; image rows show
+  a 104×68 thumbnail and `[image]`. The manager never renders image OCR text.
+- Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
+  `pinned = 1`). The same predicate is applied to hybrid results before rendering.
+- Search shows filtered FTS results immediately and starts a spinner. `request_search` runs the
+  hybrid search off the GTK thread and posts `SearchResults`/`SearchFailed` with a generation
+  tag, so stale answers are dropped.
+- Pin, forget, copy and pause use the same `AppHandle` paths as D-Bus. Copy calls
+  `SetClipboardText` without restoring focus or pasting. Pin/forget refresh in place and keep
+  the selected item when it is still present.
+- Toasts are `AdwToast`; empty and error states use `AdwStatusPage`; the header pause control
+  and banner share one state.
+- Escape hides the window on the main page and pops back to the list on a preview page.
+  Up/Down/Enter/Ctrl+P operate on the list; Ctrl+F focuses search; Delete forgets when the
+  search field is empty.
+- A text preview shows the full stored text with a Copy action. An image preview reads the
+  manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
+
 ## Storage
 
 WAL, `synchronous=NORMAL`, `foreign_keys=ON`, file mode `0600`, directory `0700`.
@@ -253,6 +277,6 @@ Idle/resource tuning is planned; today it does not unload the model after a quie
 
 ## Deferred
 
-VLM table→markdown (850M + mmproj), settings/preferences UI, clipboard-manager visual redesign,
-llama-server idle unload, annotation/upload, freeform capture, click-to-pick window,
-repeat-last-region, delay capture, and OCR tiling for very large images.
+VLM table→markdown (850M + mmproj), settings/preferences UI, llama-server idle unload,
+annotation/upload, freeform capture, click-to-pick window, repeat-last-region, delay capture,
+and OCR tiling for very large images.

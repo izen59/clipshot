@@ -115,13 +115,15 @@ required for the real session to load changed extension code.
 |---|---|---|
 | S0 | scaffold, D-Bus skeleton, extension panel/hotkeys, doctor | complete |
 | S1 | text clipboard ingestion, dedupe, pause, secret tests | complete (verified) |
-| S2 | one-window UI, hybrid search, paste, pin/forget, thumbnails/preview | implemented; Shift+Insert nested check passes; formal four-app matrix not recorded |
+| S2 | one-window UI, hybrid search, paste, pin/forget, thumbnails/preview | implemented; search, filters, row actions, in-window previews and pause banner complete; Shift+Insert nested check passes; formal four-app matrix not recorded |
 | S3 | screenshot/OCR tools, clipboard image ingestion, managed image store, PP-OCRv6 | implemented; nested harness passes; real-session region/OCR/retry confirmed |
 | S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
 | S5 | deferred VLM/table action | out of v1 |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
-preview, right-click retry in the region selector, and a capped image history (500 / 2 GiB).
+preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), and
+the manager window with hybrid search, All/Text/Images/Pinned filters, row actions,
+in-window text/image previews, a pause banner and empty states.
 
 Definition of done for every stage:
 

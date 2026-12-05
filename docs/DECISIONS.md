@@ -222,3 +222,21 @@ this rectangle and keep selecting"; Escape still cancels the whole selector.
 **Consequences:** The app stays the capture/storage owner while the extension owns transient
 shell UI. Feedback is best-effort: if the extension is old or absent, the screenshot still
 saves and copies. The preview is transient and never enters the database.
+
+## ADR-017 — Clipboard manager previews are in-window navigation pages
+
+**Context:** The manager is a quick picker. A second window or a floating dialog can stack
+behind the main window, steal focus, and break the one-window model. The first preview
+implementation used a separate transient window; it could sit behind the manager in a nested
+session.
+
+**Decision:** The main content is an `AdwNavigationView`. The history list is the `main` page;
+text and image previews are pushed as a `preview` page with a native back button. Escape pops
+the preview, and Escape on the main page hides the window. The image preview reads the
+manager-owned full-resolution file; the text preview shows the full stored text. Copy is an
+explicit action that sets the clipboard without pasting.
+
+**Consequences:** One window, native back navigation, no stacking races and no second process.
+The preview page replaces the list while open, so another item cannot be selected until the
+user goes back. A missing image falls back to the stored thumbnail or an unavailable state.
+Image OCR text is never shown.

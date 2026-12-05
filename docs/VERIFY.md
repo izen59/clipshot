@@ -141,6 +141,27 @@ Also verify:
 - Esc hides the window and leaves the clipboard unchanged;
 - clicking another window hides the popup (focus-out) without pasting.
 
+### Clipboard manager window
+
+1. `Super+Shift+V`: the search field is focused and the first row is selected.
+2. Type a word that only appears in a screenshot's hidden OCR text (e.g. `port`). The image row
+   appears with `[image]`; the OCR text must not be visible.
+3. Click All, Text, Images and Pinned. Images shows only thumbnails; Pinned shows pinned rows;
+   Text shows only text rows.
+4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page.
+5. Open the row menu with ⋮ or right-click: Paste, Copy and Preview for text; Open Preview for
+   images; Pin/Unpin and Forget. Forget removes the row and manager copy but not the Pictures
+   file.
+6. Open a text preview; Copy puts the text on the clipboard and shows a toast. Back returns to
+   the list.
+7. Open an image preview; the full-resolution manager copy is shown, not the thumbnail and not
+   OCR text. Back returns to the list.
+8. Click pause; the banner and Resume appear and recording stops. Resume hides the banner.
+9. Search a nonsense word or filter to Images with no images; the empty state offers Clear
+   Search or Show All Items.
+10. Switch the system between light and dark style; text, selection, chips and previews stay
+    readable.
+
 If focus or paste fails on 1+ apps, stop and switch to the shell-native quick-picker fallback
 described in ADR-004. Do not paper over it with delays.
 
