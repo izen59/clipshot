@@ -216,7 +216,7 @@ second navigation page, so there is no second window and no dialog stacking.
 - A text preview shows the full stored text with a Copy action. An image preview reads the
   manager-owned full-resolution file into a `GtkScrolledWindow`/`GtkPicture` canvas with a
   floating toolbar: fit, zoom, pan, Copy, Crop and Save As. The picture is sized to
-  `image × zoom`; drag pans the scroll adjustments and Ctrl+scroll zooms. Crop mode overlays a
+  `image × zoom`; drag pans the scroll adjustments and the mouse wheel zooms. Crop mode overlays a
   `GtkFixed` selection on the picture, maps display coordinates back to source pixels, and offers
   Copy crop / Save crop. Copy goes through the normal `SetClipboardImage` path, so the manager
   observes it; Save As uses `GtkFileDialog` and never writes over the manager-owned file. Image

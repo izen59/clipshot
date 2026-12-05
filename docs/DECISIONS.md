@@ -457,7 +457,7 @@ cropping and Save As, and a VLM result opened from the preview used to replace i
 
 **Decision:** Render the preview as a `GtkScrolledWindow` + `GtkPicture` sized to
 `image × zoom`, with a floating toolbar for Fit, 1:1, zoom, Copy, Crop and Save As. Drag pans the
-scroll adjustments; Ctrl+scroll zooms. Crop mode overlays a selection on the picture and maps
+scroll adjustments; the mouse wheel zooms. Crop mode overlays a selection on the picture and maps
 display coordinates back to source pixels; copy/save act on the selection without modifying the
 original. Copy uses the normal `SetClipboardImage` path (so original copies dedupe/refresh and
 crops create history rows); Save As uses `GtkFileDialog` and refuses to overwrite the managed

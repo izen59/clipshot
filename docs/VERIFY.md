@@ -503,7 +503,8 @@ Expected:
 
 1. Open an image from the list. The preview must start fitted with a bottom toolbar showing zoom
    out, percentage, zoom in, Fit, 1:1, Copy, Crop and Save As.
-2. Zoom in/out and press Fit/1:1; the percentage and picture size must change. Ctrl+scroll zooms;
+2. Zoom in/out and press Fit/1:1; the percentage and picture size must change. The mouse wheel
+   zooms;
    dragging the image pans when it is larger than the viewport.
 3. Press Copy on the full image. The clipboard must contain `image/png`; the original item is
    deduped and refreshed in history (no duplicate row with the same SHA).

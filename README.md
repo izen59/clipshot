@@ -228,7 +228,8 @@ at lower weight; they never replace OCR or image vectors.
   description, model/prompt version and description embedding. The description can be copied from
   here. Text rows show character and byte counts instead of image fields.
 - **Previews:** text opens a read-only preview with a Copy button. An image opens the
-  full-resolution manager copy in an in-window canvas with fit/zoom/pan controls, **Copy**,
+  full-resolution manager copy in an in-window canvas with fit/zoom/pan controls (mouse wheel
+  zooms, drag pans), **Copy**,
   **Crop** and **Save As…**, plus the **Extract with VLM** menu in the header. Copy uses the normal
   clipboard path, so the original refreshes its history position and a crop becomes a new image
   row. Crop mode draws a selection and offers **Copy crop** / **Save crop**; Save As writes outside

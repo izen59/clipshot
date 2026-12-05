@@ -3197,6 +3197,7 @@ impl Ui {
             .build();
         scrolled.set_hexpand(true);
         scrolled.set_vexpand(true);
+        scrolled.set_kinetic_scrolling(false);
         scrolled.add_css_class("clipshot-preview");
 
         let zoom_out = preview_tool_button("zoom-out-symbolic", "Zoom out");
@@ -3330,6 +3331,7 @@ impl Ui {
         }
 
         let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
         let drag_start = Rc::new(Cell::new((0.0f64, 0.0f64)));
         {
             let hadjustment = scrolled.hadjustment();
@@ -3339,18 +3341,26 @@ impl Ui {
             let start_begin = start.clone();
             let hadjustment_begin = hadjustment.clone();
             let vadjustment_begin = vadjustment.clone();
-            drag.connect_drag_begin(move |_, _, _| {
+            let crop_mode_begin = crop_mode.clone();
+            drag.connect_drag_begin(move |gesture, _, _| {
+                if crop_mode_begin.get() {
+                    return;
+                }
+                let _ = gesture.set_state(gtk::EventSequenceState::Claimed);
                 start_begin.set((hadjustment_begin.value(), vadjustment_begin.value()));
             });
             drag.connect_drag_update(move |_, offset_x, offset_y| {
                 if crop_mode.get() {
                     return;
                 }
-                hadjustment.set_value((start.get().0 - offset_x).max(hadjustment.lower()));
-                vadjustment.set_value((start.get().1 - offset_y).max(vadjustment.lower()));
+                hadjustment.set_value((start.get().0 - offset_x).round().max(hadjustment.lower()));
+                vadjustment.set_value((start.get().1 - offset_y).round().max(vadjustment.lower()));
             });
         }
-        picture.add_controller(drag);
+        // Attach the pan gesture to the stationary scrolled window, not the
+        // moving picture. A gesture on the picture changes its own coordinate
+        // basis as it scrolls, which makes the image appear to chase itself.
+        scrolled.add_controller(drag);
 
         let crop_gesture = gtk::GestureDrag::new();
         {
@@ -3587,24 +3597,18 @@ impl Ui {
         }
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let apply = apply_zoom.clone();
             let zoom = zoom.clone();
             let crop_mode = crop_mode.clone();
-            scroll.connect_scroll(move |controller, _dx, dy| {
-                if crop_mode.get() {
+            scroll.connect_scroll(move |_controller, _dx, dy| {
+                if crop_mode.get() || dy.abs() < f64::EPSILON {
                     return glib::Propagation::Proceed;
                 }
-                if controller
-                    .current_event_state()
-                    .contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                {
-                    let factor = if dy < 0.0 { 1.15 } else { 0.87 };
-                    apply(zoom.get() * factor);
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
+                let factor = (1.0 - dy * 0.12).clamp(0.8, 1.25);
+                apply(zoom.get() * factor);
+                glib::Propagation::Stop
             });
         }
         scrolled.add_controller(scroll);
