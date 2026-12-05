@@ -89,7 +89,7 @@ the Unsloth text Q8. The current official `ggml-org` `main` projector is a mis-u
 cross-modal 0.605. On first start the app flips `clip.has_audio_encoder` to false: the audio
 encoder is 327.6 MB of the 554.7 MB mmproj, is never used, and costs ~0.4 GB VRAM. Video has no
 separate encoder (frames go through vision). If the projector is absent, `embed_image` falls
-back to the image's hidden OCR text.
+back to the image's stored OCR text.
 
 **Consequences:** v1 is complete for the brief's semantic search. The downloaded model set is
 about **855 MiB / 896 MB** on disk (310 MB text, 530 MB projector, 30 MB OCR), not 1 GB
@@ -139,10 +139,10 @@ own desktop activation is not used.
 **Decision:** SHA-256 unique; duplicate copies bump `ts`/`source_app` and repair a stale `path`.
 FTS5 external content with explicit triggers. `Forget` deletes the row, FTS entry, vector and
 manager-owned image copy; it never deletes a `~/Pictures/clipshot` file. Image rows keep the
-thumb, manager-owned full-resolution path and OCR text for search plus the explicit
-**Copy text (OCR)** action; bytes are never in SQLite. OCR text is never displayed.
-Text rows live forever. Unpinned image history is capped at 500 rows / 2 GiB and pruned
-oldest-first; pinned rows are exempt.
+thumb, manager-owned full-resolution path and OCR text for search, row previews, More Info and
+the explicit **Copy text (OCR)** action; bytes are never in SQLite. Full OCR visibility is
+described in ADR-029. Text rows live forever. Unpinned image history is capped at 500 rows /
+2 GiB and pruned oldest-first; pinned rows are exempt.
 
 **Consequences:** The manager owns a durable, self-contained image history: every copied image is
 written byte-for-byte under `$XDG_DATA_HOME/clipshot/images` in its original format. Screenshots
@@ -197,7 +197,7 @@ copying, not of the screenshot tool writing the database.
 **Decision:** Screenshot actions (`Print`, `Shift+Print`, `Alt+Print`) only save a PNG
 to `$XDG_PICTURES_DIR/clipshot` and copy image/png to the clipboard. The extension reports the
 clipboard change and the clipboard manager ingests it like any other copied image: manager-owned
-full-resolution copy, thumbnail, hidden OCR text, image vector, history row. OCR is a single
+full-resolution copy, thumbnail, OCR text, image vector, history row. OCR is a single
 region action (`Super+Shift+T`) that copies text and creates a text-only item without saving an
 image. Full-screen capture remains a D-Bus method but has no menu entry or hotkey.
 
@@ -205,8 +205,8 @@ image. Full-screen capture remains a D-Bus method but has no menu entry or hotke
 clipboard copy fails, or if the extension is not loaded. The manager sees any application's
 copied image, not just clipshot's. Screenshot files remain user-visible in Pictures; the manager
 keeps an independent full-resolution copy so history survives moving or deleting them. The
-database never holds image bytes. Screenshots have two search indexes — FTS over hidden OCR text
-and an image vector — and `embed_image` falls back to the OCR-text vector if the projector is
+database never holds full image bytes. Screenshots have two search indexes — FTS over stored OCR
+text and an image vector — and `embed_image` falls back to the OCR-text vector if the projector is
 missing. The screenshot tool also asks the extension for transient sound + preview feedback;
 that failure is non-fatal.
 
@@ -241,7 +241,7 @@ explicit action that sets the clipboard without pasting.
 **Consequences:** One window, native back navigation, no stacking races and no second process.
 The preview page replaces the list while open, so another item cannot be selected until the
 user goes back. A missing image falls back to the stored thumbnail or an unavailable state.
-Image OCR text is never shown.
+Image OCR appears as a truncated row preview and in full on More Info; see ADR-029.
 
 ## ADR-018 — Embedding status is event-driven, not polled
 
@@ -436,7 +436,7 @@ as an opt-in, off-by-default feature:
   vectors at `1.0`. Disabling or clearing descriptions restores exactly the old two-list fusion.
 - Captions are not displayed on rows or returned by Search. A `Described` badge marks image rows,
   and the explicit **More Info** page can show the caption, its model/prompt version and its
-  vector size; OCR text remains hidden everywhere.
+  vector size. OCR text is independent and visible in manager rows/More Info (ADR-029).
 - The VLM is a second lazy `llama-server` with its own idle timeout (default 3 minutes),
   Settings start/stop, and explicit shutdown. The embedding child is independent.
 - Settings exposes image actions, search descriptions, sparse/all coverage, generate/clear,
@@ -504,3 +504,39 @@ or failed insert cannot leak storage, and maintenance always eventually reaches 
 history. The manager stays responsive while typing and does not retain copied text for self-write
 detection (only its SHA-256). These are internal invariants; the D-Bus and database schemas are
 unchanged.
+
+## ADR-029 — Image OCR is visible in the manager
+
+**Context:** OCR was originally hidden everywhere, with only character counts in More Info. That
+made image rows look identical (`[image]`) and forced users to open an image or use the explicit
+Copy action to see what text was recognized. The same OCR is already used for search (and as the
+embedding fallback when the image projector is unavailable).
+
+**Decision:** Image rows show a truncated OCR preview through `Item::row_text`, falling back to
+`[image]` when no text was recognized. More Info shows the full OCR text in a selectable row with
+a copy button. The explicit **Copy text (OCR)** row action remains. The outward `Search` D-Bus
+method keeps returning `[image]` for image rows, and OCR text is never written to logs.
+
+**Consequences:** Recognized text is visible at screen-reading time, like copied text rows, but
+not exposed through the Search API or journal. Rows stay compact because they reuse the normal
+two-line preview. Tests and documentation now distinguish `display_text` (outward) from
+`row_text` (manager UI).
+
+## ADR-030 — Secret filters are independently configurable
+
+**Context:** All secret filters were always enabled and only editable by hand in `config.json`.
+Users could not exclude applications from the UI, and a filter that was useful for one class of
+data (for example card numbers) could be undesirable for another (for example broad
+password-assignment matches).
+
+**Decision:** Add a **Privacy and filtering** group to Settings with independent switches for
+excluded applications, API keys, PEM blocks, JWTs, password assignments and card numbers, plus an
+excluded-applications entry field. Built-in regexes live in `src/secrets.rs`; custom regexes stay
+in `config.json` and always apply. Legacy configs that listed the old built-in regexes in
+`patterns` are migrated on load. Changing a switch rebuilds a `SecretFilter` and swaps it under a
+mutex; a poisoned lock fails closed. Text and image size limits remain always on.
+
+**Consequences:** The defaults stay fully protective, while users can accept a specific
+false-negative trade-off without disabling every filter. Settings writes the same private
+`config.json`, and excluded-app entries are trimmed/deduplicated. Custom-regex errors fail the
+settings action rather than silently skipping a filter.

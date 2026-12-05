@@ -149,16 +149,32 @@ pub struct ItemDetails {
     pub caption_prompt_version: Option<i64>,
     pub caption_created_at: Option<i64>,
     pub caption_vector_dims: Option<usize>,
+    /// OCR text for image rows. `None` for text rows or images with no OCR.
+    pub ocr_text: Option<String>,
 }
 
 impl Item {
-    /// Text shown in the history window. Image rows keep OCR text for FTS and
-    /// semantic search, but the manager must never display it.
+    /// Text returned by the outward `Search` D-Bus method. Image rows stay
+    /// `[image]` on the wire; the manager window uses [`Self::row_text`].
     pub fn display_text(&self) -> String {
         if self.kind == "image" {
             return "[image]".to_owned();
         }
         self.text.clone().unwrap_or_else(|| "[empty]".to_owned())
+    }
+
+    /// Text shown in the manager's history row. Image rows use their stored
+    /// OCR text when available, falling back to `[image]`.
+    pub fn row_text(&self) -> String {
+        if self.kind != "image" {
+            return self.display_text();
+        }
+        self.text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "[image]".to_owned())
     }
 }
 
@@ -923,7 +939,8 @@ impl Db {
                         coalesce(length(cast(i.text AS BLOB)), 0),
                         length(v.vec) / 4,
                         c.text, c.model, c.prompt_version, c.created_at,
-                        length(cv.vec) / 4
+                        length(cv.vec) / 4,
+                        CASE WHEN i.kind = 'image' THEN i.text ELSE NULL END
                  FROM items i
                  LEFT JOIN vectors v
                         ON v.item_id = i.id AND length(v.vec) = ?2
@@ -954,6 +971,7 @@ impl Db {
                         caption_vector_dims: row
                             .get::<_, Option<i64>>(15)?
                             .map(|dims| dims.max(0) as usize),
+                        ocr_text: row.get(16)?,
                     })
                 },
             )
@@ -1437,7 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn image_rows_hide_ocr_text() {
+    fn image_rows_show_ocr_but_search_keeps_it_hidden() {
         let mut item = Item {
             id: 1,
             ts: 0,
@@ -1451,11 +1469,18 @@ mod tests {
             described: false,
         };
         assert_eq!(item.display_text(), "[image]");
+        assert_eq!(item.row_text(), "visible words");
 
         item.kind = "text".into();
         assert_eq!(item.display_text(), "visible words");
+        assert_eq!(item.row_text(), "visible words");
 
+        item.kind = "image".into();
         item.text = None;
+        assert_eq!(item.display_text(), "[image]");
+        assert_eq!(item.row_text(), "[image]");
+
+        item.kind = "text".into();
         assert_eq!(item.display_text(), "[empty]");
     }
 
@@ -1514,6 +1539,7 @@ mod tests {
         assert_eq!(details.caption_model.as_deref(), Some("test-model"));
         assert_eq!(details.caption_prompt_version, Some(7));
         assert_eq!(details.caption_vector_dims, Some(crate::infer::EMBED_DIM));
+        assert_eq!(details.ocr_text.as_deref(), Some("OCR words"));
 
         let (text_id, _) = db.insert_text("hello", None).unwrap();
         let text_details = db.item_details(text_id).unwrap().unwrap();
@@ -1522,6 +1548,7 @@ mod tests {
         assert_eq!(text_details.text_bytes, 5);
         assert_eq!(text_details.vector_dims, None);
         assert!(text_details.caption.is_none());
+        assert!(text_details.ocr_text.is_none());
     }
 
     #[test]

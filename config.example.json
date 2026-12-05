@@ -5,12 +5,13 @@
     "bitwarden",
     "seahorse"
   ],
-  "patterns": [
-    "(?i)\\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\\b",
-    "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
-    "(?i)(api[_-]?key|access[_-]?token|secret|password)\\s*[:=]\\s*\\S{8,}"
-  ],
+  "patterns": [],
+  "filter_excluded_apps": true,
+  "filter_api_keys": true,
+  "filter_pem_keys": true,
+  "filter_jwts": true,
+  "filter_password_assignments": true,
+  "filter_card_numbers": true,
   "max_text_bytes": 1048576,
   "max_image_bytes": 33554432,
   "llama_idle_minutes": 10,

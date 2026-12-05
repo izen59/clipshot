@@ -12,6 +12,7 @@ use clipshot::dbus::{AppHandle, EmbeddingState, SettingsEvent, UiCommand};
 use clipshot::image_edit::{
     clipboard_image, fit_zoom, normalize_save_path, save_image_file, source_crop_rect, CropRect,
 };
+use clipshot::secrets::{normalize_excluded_apps, FilterKind};
 use clipshot::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
 use clipshot::vlm::ImageAction;
 
@@ -32,6 +33,39 @@ const HOTKEY_ACTIONS: [(&str, &str); 5] = [
     ("capture-window-hotkey", "Screenshot window"),
     ("capture-monitor-hotkey", "Screenshot monitor"),
     ("ocr-region-hotkey", "OCR region"),
+];
+
+const FILTER_ROWS: [(FilterKind, &str, &str); 6] = [
+    (
+        FilterKind::ExcludedApps,
+        "Filter excluded applications",
+        "Skip items copied from the applications listed below",
+    ),
+    (
+        FilterKind::ApiKeys,
+        "API keys",
+        "Detect common cloud and developer API-key formats",
+    ),
+    (
+        FilterKind::PemKeys,
+        "Private-key blocks",
+        "Detect PEM private-key headers",
+    ),
+    (
+        FilterKind::Jwts,
+        "JSON Web Tokens",
+        "Detect three-part JWT-looking strings",
+    ),
+    (
+        FilterKind::PasswordAssignments,
+        "Password assignments",
+        "Detect password: … and api_key=… style assignments",
+    ),
+    (
+        FilterKind::CardNumbers,
+        "Payment card numbers",
+        "Detect 13–19 digit Luhn-valid card numbers",
+    ),
 ];
 
 const CSS: &str = r#"
@@ -259,6 +293,8 @@ struct Ui {
     settings: RefCell<Option<SettingsWidgets>>,
     reindex_active: Cell<bool>,
     settings_idle_loading: Cell<bool>,
+    privacy_loading: Cell<bool>,
+    privacy_local_change: Cell<bool>,
     hotkeys: RefCell<Vec<HotkeyBinding>>,
     hotkey_recording: RefCell<Option<String>>,
     vlm_busy: Cell<bool>,
@@ -292,6 +328,8 @@ struct SettingsWidgets {
     db_embeddings: adw::ActionRow,
     db_reindex_button: gtk::Button,
     db_maintenance: adw::ActionRow,
+    privacy_filters: HashMap<FilterKind, adw::SwitchRow>,
+    privacy_excluded: adw::EntryRow,
     hotkeys: HashMap<String, HotkeyRowWidgets>,
     hotkey_system: adw::ActionRow,
     llama_runtime: adw::ActionRow,
@@ -548,6 +586,8 @@ pub fn build(
         settings: RefCell::new(None),
         reindex_active: Cell::new(false),
         settings_idle_loading: Cell::new(false),
+        privacy_loading: Cell::new(false),
+        privacy_local_change: Cell::new(false),
         hotkeys: RefCell::new(Vec::new()),
         hotkey_recording: RefCell::new(None),
         vlm_busy: Cell::new(false),
@@ -1222,7 +1262,7 @@ impl Ui {
         body.set_hexpand(true);
         body.set_valign(gtk::Align::Center);
 
-        let title = gtk::Label::new(Some(&preview_text(&item.display_text())));
+        let title = gtk::Label::new(Some(&preview_text(&item.row_text())));
         title.set_xalign(0.0);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_lines(2);
@@ -1913,6 +1953,7 @@ impl Ui {
             self.close_subpage();
             self.nav.push(&page);
         }
+        self.privacy_local_change.set(false);
         self.handle.settings_snapshot();
         self.handle.request_hotkeys();
         self.refresh_hotkey_rows();
@@ -1977,6 +2018,38 @@ impl Ui {
         hotkey_system.add_suffix(&hotkey_system_button);
         hotkeys_group.add(&hotkey_system);
         preferences.add(&hotkeys_group);
+
+        let privacy_group = adw::PreferencesGroup::builder()
+            .title("Privacy and filtering")
+            .description(
+                "Clipboard text is checked before it is stored. Disable a group if its false positives are worse than the risk.",
+            )
+            .build();
+        let mut privacy_filters = HashMap::new();
+        for (kind, title, subtitle) in FILTER_ROWS {
+            let row = adw::SwitchRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .build();
+            privacy_group.add(&row);
+            privacy_filters.insert(kind, row);
+        }
+        let privacy_excluded = adw::EntryRow::builder()
+            .title("Excluded applications")
+            .show_apply_button(true)
+            .build();
+        privacy_excluded.set_tooltip_text(Some(
+            "Comma-separated WM class substrings, e.g. keepassxc, 1password. The filter above must be enabled.",
+        ));
+        privacy_group.add(&privacy_excluded);
+        let initial_privacy = self.handle.privacy_snapshot();
+        for (kind, _, _) in FILTER_ROWS {
+            if let Some(row) = privacy_filters.get(&kind) {
+                row.set_active(initial_privacy.is_enabled(kind));
+            }
+        }
+        privacy_excluded.set_text(&initial_privacy.excluded_apps.join(", "));
+        preferences.add(&privacy_group);
 
         let db_group = adw::PreferencesGroup::builder().title("Database").build();
         let db_summary = settings_row("History", "Loading…");
@@ -2106,6 +2179,51 @@ impl Ui {
         preferences.add(&vlm_group);
 
         let toast = adw::ToastOverlay::new();
+        for (kind, _, _) in FILTER_ROWS {
+            let Some(row) = privacy_filters.get(&kind).cloned() else {
+                continue;
+            };
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            row.connect_active_notify(move |row| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.privacy_loading.get() {
+                    return;
+                }
+                if let Err(error) = ui.handle.set_filter_enabled(kind, row.is_active()) {
+                    ui.privacy_loading.set(true);
+                    row.set_active(!row.is_active());
+                    ui.privacy_loading.set(false);
+                    let toast = adw::Toast::new(&format!("Could not save filter setting: {error}"));
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                } else {
+                    ui.privacy_local_change.set(true);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            let row = privacy_excluded.clone();
+            privacy_excluded.connect_apply(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.save_excluded_apps(&row, &overlay);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            let row = privacy_excluded.clone();
+            privacy_excluded.connect_entry_activated(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.save_excluded_apps(&row, &overlay);
+                }
+            });
+        }
         toast.set_child(Some(&preferences));
 
         let header = preview_header("Settings", "Storage, search and embeddings");
@@ -2131,6 +2249,7 @@ impl Ui {
             let weak = Rc::downgrade(self);
             refresh.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
+                    ui.privacy_local_change.set(false);
                     ui.handle.settings_snapshot();
                     ui.handle.request_hotkeys();
                     ui.refresh_hotkey_rows();
@@ -2409,6 +2528,8 @@ impl Ui {
             db_embeddings,
             db_reindex_button,
             db_maintenance,
+            privacy_filters,
+            privacy_excluded,
             hotkeys: hotkey_rows,
             hotkey_system,
             llama_runtime,
@@ -2851,6 +2972,25 @@ impl Ui {
                 self.vlm_loading.set(false);
             }
         }
+
+        if !self.privacy_local_change.get() {
+            self.privacy_loading.set(true);
+            for (kind, _, _) in FILTER_ROWS {
+                if let Some(row) = widgets.privacy_filters.get(&kind) {
+                    let enabled = snapshot.privacy.is_enabled(kind);
+                    if row.is_active() != enabled {
+                        row.set_active(enabled);
+                    }
+                }
+            }
+            if !widgets.privacy_excluded.has_focus() {
+                let expected = snapshot.privacy.excluded_apps.join(", ");
+                if widgets.privacy_excluded.text().as_str() != expected {
+                    widgets.privacy_excluded.set_text(&expected);
+                }
+            }
+            self.privacy_loading.set(false);
+        }
     }
 
     fn apply_settings_health(&self, widgets: &SettingsWidgets, report: &HealthReport) {
@@ -2871,6 +3011,31 @@ impl Ui {
         let toast = adw::Toast::new(text);
         toast.set_timeout(if error { 4 } else { 2 });
         widgets.toast.add_toast(toast);
+    }
+
+    fn save_excluded_apps(self: &Rc<Self>, row: &adw::EntryRow, overlay: &adw::ToastOverlay) {
+        if self.privacy_loading.get() {
+            return;
+        }
+        let apps = normalize_excluded_apps(parse_excluded_apps(&row.text()));
+        row.set_text(&apps.join(", "));
+        match self.handle.set_excluded_apps(apps) {
+            Ok(()) => {
+                self.privacy_local_change.set(true);
+                let toast = adw::Toast::new("Excluded applications saved");
+                toast.set_timeout(2);
+                overlay.add_toast(toast);
+            }
+            Err(error) => {
+                row.set_text(&self.handle.excluded_apps().join(", "));
+                let toast = adw::Toast::new(&format!("Could not save exclusions: {error}"));
+                toast.set_timeout(4);
+                overlay.add_toast(toast);
+            }
+        }
+        // Reload the normalized list (trimmed/deduplicated) or restore the old
+        // one after a failure.
+        self.handle.settings_snapshot();
     }
 
     fn vlm_menu_button(self: &Rc<Self>, item: &Item) -> gtk::MenuButton {
@@ -2998,17 +3163,32 @@ impl Ui {
         ));
 
         if details.kind == "image" {
-            index_group.add(&settings_row(
-                "OCR text",
-                &if details.text_chars == 0 {
-                    "None".to_owned()
-                } else {
-                    format!(
-                        "{} characters · used for search, not shown",
-                        details.text_chars
-                    )
-                },
-            ));
+            if let Some(ocr) = details.ocr_text.as_deref() {
+                let ocr_row = info_selectable_row("OCR text", ocr);
+                ocr_row.set_subtitle_lines(0);
+                let copy = gtk::Button::builder()
+                    .icon_name("edit-copy-symbolic")
+                    .tooltip_text("Copy OCR text")
+                    .build();
+                copy.add_css_class("flat");
+                {
+                    let weak = Rc::downgrade(self);
+                    let overlay = toast.clone();
+                    let text = ocr.to_owned();
+                    copy.connect_clicked(move |_| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.handle.copy_text(text.clone());
+                            let toast = adw::Toast::new("OCR text copied");
+                            toast.set_timeout(2);
+                            overlay.add_toast(toast);
+                        }
+                    });
+                }
+                ocr_row.add_suffix(&copy);
+                index_group.add(&ocr_row);
+            } else {
+                index_group.add(&settings_row("OCR text", "None"));
+            }
 
             if let Some(caption) = details.caption.as_deref() {
                 let caption_row = info_selectable_row("Search description", caption);
@@ -4124,6 +4304,14 @@ fn file_label(path: &str) -> &str {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(path)
+}
+
+fn parse_excluded_apps(text: &str) -> Vec<String> {
+    text.split([',', '\n'])
+        .map(str::trim)
+        .filter(|app| !app.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn preview_header(title: &str, subtitle: &str) -> adw::HeaderBar {

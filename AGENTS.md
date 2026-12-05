@@ -23,10 +23,11 @@ Operational contract for anyone (human or agent) changing clipshot.
 - **Three separate tools, one process.** Screenshot actions only save a PNG to
   `$XDG_PICTURES_DIR/clipshot` and copy it to the clipboard. They must not insert history rows,
   OCR, or embed. The clipboard manager observes every clipboard change and owns history: it
-  ingests text and supported raster images (PNG/JPEG/WebP/BMP), OCRs images for search and an
-  explicit copy action, and embeds them. Never display image OCR text in the manager. The
-  database never holds image bytes: only a thumbnail, the managed path, OCR text and a vector.
-  OCR actions save no image.
+  ingests text and supported raster images (PNG/JPEG/WebP/BMP), OCRs images for search and
+  copying, and embeds them. Image OCR may be shown in manager rows and More Info; never log it,
+  and keep the outward `Search` D-Bus method returning `[image]`. The database never holds full
+  image bytes: only a thumbnail, the managed path, OCR text and a vector. OCR actions save no
+  image.
 - **Images are manager-owned.** A copied image gets an independent, byte-for-byte copy at
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving its original format and
   extension. Never hardlink it to `~/Pictures/clipshot`; duplicate storage is intentional so the
@@ -60,7 +61,7 @@ src/ui.rs         the single GTK window, filters, previews, settings and embeddi
 src/dbus.rs       org.clipshot.App interface + UiCommand
 src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
 src/search.rs     FTS query sanitising + reciprocal-rank fusion
-src/secrets.rs    exclusion list + regex/Luhn filters
+src/secrets.rs    configurable filters + exclusion list + regex/Luhn checks
 src/settings.rs   database/server status snapshots + health report
 src/paths.rs      XDG/model/llama path resolution
 src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode, width policy
@@ -133,6 +134,7 @@ required for the real session to load changed extension code.
 | S5 | VLM image actions and caption search | implemented; nested action menu, preview, caption worker and caption-only search pass; real-session checks pending |
 | S6 | interactive image preview: zoom/pan, copy, crop, Save As | implemented; nested zoom/pan/crop/copy/save and VLM-back checks pass |
 | H1 | hardening sweep: ingest serialization, atomic images, caption cursors/epoch, debounced search, shared server lifecycle | 1.6.2; core tests, clippy, release build and nested harness pass |
+| H2 | private-filter Settings, excluded-app editor, OCR row/More Info visibility | 1.7.0; core tests, clippy and nested settings/OCR probes pass |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
@@ -162,8 +164,8 @@ Implemented: `Capture`/`CaptureWindow`/`CaptureScreen`/`CaptureMonitor` (screens
 `OcrRegion` (OCR only),
 `ShowHistory`, `ShowHistoryFor`, `Search`, `Pause`, `Resume`, `Pinned`, `Forget`, `Quit`,
 `NotifyClipboardChanged`, property `Paused`. Search returns `a(ssd)` (id, display text, score);
-image rows return `[image]`, never OCR text. Use `Item::display_text()` for any outward text;
-never send `Item.text` directly for image rows.
+image rows return `[image]`, never OCR text. Use `Item::display_text()` for outward text and
+`Item::row_text()` for manager rows; never send `Item.text` directly for image rows.
 
 Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
@@ -231,7 +233,7 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   Q8. The current official `ggml-org/embeddinggemma-2-GGUF` `main` projector is a mis-uploaded
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official
   revision `bfcd298762` also works, but do not switch to the official `main`. If the projector
-  is missing, `embed_image` falls back to the image's hidden OCR text.
+  is missing, `embed_image` falls back to the image's stored OCR text.
 - Never reuse `MMPROJ_URL`/`MMPROJ_SHA` for the VLM. The embedding projector and
   `VLM_MMPROJ_URL`/`VLM_MMPROJ_SHA` are different files; `scripts/fetch-models.sh --vlm` must not
   write the VisionPsy2 projector into `embed/`.
@@ -241,6 +243,11 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.
 - FTS5 external-content tables need the insert/delete/update triggers in `db.rs`; do not
   insert into `items_fts` manually alongside them.
+- Secret filtering has independent flags for excluded apps, API keys, PEM blocks, JWTs, password
+  assignments and card numbers (`config.json` + Settings → Privacy and filtering). `AppHandle`
+  swaps a rebuilt `SecretFilter` under a mutex; a poisoned lock must fail closed. Built-in
+  patterns live in `secrets.rs`, legacy copies in `patterns` are stripped on load, and remaining
+  custom patterns always apply. Do not make every filter unconditional again.
 - Clipboard pulls must stay serialized by `AppHandle::ingest_lock`; otherwise two fast copies can
   interleave OCR/DB work or commit out of order. Managed images are decoded before writing and
   installed with temp file + fsync + rename. Orphan cleanup only deletes `<64 hex>.<ext>` files,
@@ -309,14 +316,13 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `caption_epoch`, turns the feature off, and `caption_one` takes `caption_task_lock`, re-checks
   `caption_is_current`, and checks the epoch before storing and after the caption embedding;
   caption vectors are only inserted while the caption row still has the same text.
-- `Db::item_details` feeds **More Info**. It may show the generated caption there and nowhere
-  else; OCR text is never shown, only its character count. It also reports SHA-256, path, file
-  size, image dimensions, vector dimensions and caption model/version. `Item.described` drives
-  the `Described` badge; `CaptionIndexed` updates the visible badge live without rebuilding the
-  list.
-- **Copy text (OCR)** is the only path that exposes `items.text` for image rows. It calls
-  `copy_text` and is shown only when OCR text exists. Do not render OCR text in More Info,
-  previews, search results or logs.
+- `Db::item_details` feeds **More Info**. It shows the generated caption and the full OCR text
+  for images (both selectable/copyable), plus SHA-256, path, file size, image dimensions, vector
+  dimensions and caption model/version. `Item.described` drives the `Described` badge;
+  `CaptionIndexed` updates the visible badge live without rebuilding the list.
+- **Copy text (OCR)** is the explicit clipboard action for image rows. It calls `copy_text` and is
+  shown only when OCR text exists. Rows and More Info may display OCR text, but it must never be
+  logged or included in the outward `Search` response.
 - The row menu must build its model in the popover's `show` handler, not only in
   `MenuButton::activate`; otherwise the popover can open empty. VLM result pages use unique
   navigation tags (`vlm-N`) so pushing a result from an open image preview cannot trigger

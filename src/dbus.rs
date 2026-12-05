@@ -10,7 +10,7 @@ use crate::capture::CaptureMode;
 use crate::db::{Db, Item, ReindexItem};
 use crate::infer::Infer;
 use crate::paths::Paths;
-use crate::secrets::SecretFilter;
+use crate::secrets::{DropReason, FilterKind, SecretFilter};
 use crate::settings::{HealthReport, HotkeyBinding, SettingsSnapshot, VlmSnapshot};
 use crate::vlm::{self, ImageAction, Vlm, CAPTION_MODEL, CAPTION_PROMPT_VERSION};
 
@@ -103,7 +103,7 @@ pub struct AppHandle {
     tx: UnboundedSender<UiCommand>,
     db: Arc<Db>,
     paths: Arc<Paths>,
-    filter: Arc<SecretFilter>,
+    filter: Arc<Mutex<SecretFilter>>,
     infer: Arc<Infer>,
     runtime: tokio::runtime::Handle,
     paused: Arc<AtomicBool>,
@@ -133,7 +133,7 @@ impl AppHandle {
         tx: UnboundedSender<UiCommand>,
         db: Arc<Db>,
         paths: Arc<Paths>,
-        filter: Arc<SecretFilter>,
+        filter: SecretFilter,
         infer: Arc<Infer>,
         vlm: Arc<Vlm>,
         runtime: tokio::runtime::Handle,
@@ -142,7 +142,7 @@ impl AppHandle {
             tx,
             db,
             paths,
-            filter,
+            filter: Arc::new(Mutex::new(filter)),
             infer,
             runtime,
             paused: Arc::new(AtomicBool::new(false)),
@@ -682,6 +682,62 @@ impl AppHandle {
 
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Run the current secret filter. A poisoned lock fails closed: the item is
+    /// dropped rather than stored unfiltered.
+    fn should_drop(&self, text: &str, source_app: Option<&str>) -> Option<DropReason> {
+        match self.filter.lock() {
+            Ok(filter) => filter.should_drop(text, source_app),
+            Err(_) => Some(DropReason::Pattern),
+        }
+    }
+
+    fn max_image_bytes(&self) -> usize {
+        match self.filter.lock() {
+            Ok(filter) => filter.max_image_bytes(),
+            Err(_) => 0,
+        }
+    }
+
+    /// Change one independent secret-filter group, persist the config, and
+    /// swap in a newly compiled filter.
+    pub fn set_filter_enabled(&self, kind: FilterKind, enabled: bool) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        kind.set_enabled(&mut config, enabled);
+        self.install_secret_filter(&config)
+    }
+
+    /// Replace the excluded-application list, persist it, and rebuild the filter.
+    pub fn set_excluded_apps(&self, apps: Vec<String>) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        config.excluded_apps = crate::secrets::normalize_excluded_apps(apps);
+        self.install_secret_filter(&config)
+    }
+
+    fn install_secret_filter(&self, config: &crate::secrets::Config) -> anyhow::Result<()> {
+        let next = SecretFilter::new(config)?;
+        crate::secrets::save_config(&self.paths.config_path, config)?;
+        let mut slot = self
+            .filter
+            .lock()
+            .map_err(|_| anyhow::anyhow!("secret filter lock is poisoned"))?;
+        *slot = next;
+        Ok(())
+    }
+
+    /// Current persisted exclusion list, used to restore the Settings entry after
+    /// a failed save.
+    pub fn excluded_apps(&self) -> Vec<String> {
+        crate::secrets::load_config(&self.paths.config_path)
+            .map(|config| config.excluded_apps)
+            .unwrap_or_default()
+    }
+
+    /// Privacy state for the first render of the Settings page.
+    pub fn privacy_snapshot(&self) -> crate::settings::PrivacySnapshot {
+        let config = crate::secrets::load_config(&self.paths.config_path).unwrap_or_default();
+        crate::settings::PrivacySnapshot::from_config(&config)
     }
 
     pub fn settings_snapshot(&self) {
@@ -1948,11 +2004,11 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         let bytes: Vec<u8> = extension_request("GetClipboardData", &(format.to_owned(),)).await?;
         if bytes.is_empty() {
             // No image bytes; a text representation may still be available.
-        } else if bytes.len() > handle.filter.max_image_bytes() {
+        } else if bytes.len() > handle.max_image_bytes() {
             eprintln!(
                 "clipshot: dropped clipboard image ({} bytes exceeds {} limit)",
                 bytes.len(),
-                handle.filter.max_image_bytes()
+                handle.max_image_bytes()
             );
             return Ok(());
         } else if let Err(error) = image_kind(&bytes, format) {
@@ -1985,7 +2041,7 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         return Ok(());
     }
 
-    if let Some(reason) = handle.filter.should_drop(&text, source) {
+    if let Some(reason) = handle.should_drop(&text, source) {
         eprintln!("clipshot: dropped clipboard item ({reason:?})");
         return Ok(());
     }
@@ -2032,7 +2088,7 @@ mod tests {
             .unwrap();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let config = crate::secrets::Config::default();
-        let filter = Arc::new(SecretFilter::new(&config).unwrap());
+        let filter = SecretFilter::new(&config).unwrap();
         let handle = AppHandle::new(
             tx,
             Arc::new(Db::open_in_memory().unwrap()),
@@ -2049,6 +2105,26 @@ mod tests {
         assert!(handle.is_self_write("clipshot self write"));
         assert!(!handle.is_self_write("clipshot self write"));
         assert!(!handle.is_self_write("unrelated text"));
+
+        handle
+            .set_filter_enabled(FilterKind::ApiKeys, false)
+            .unwrap();
+        assert_eq!(
+            handle.should_drop("token sk-abcdefghijklmnop1234", None),
+            None
+        );
+        let saved = crate::secrets::load_config(&paths.config_path).unwrap();
+        assert!(!saved.filter_api_keys);
+
+        handle
+            .set_excluded_apps(vec![
+                " KeePassXC ".to_owned(),
+                "keepassxc".to_owned(),
+                String::new(),
+            ])
+            .unwrap();
+        let saved = crate::secrets::load_config(&paths.config_path).unwrap();
+        assert_eq!(saved.excluded_apps, vec!["KeePassXC".to_owned()]);
         let saved = crate::secrets::load_config(&paths.config_path).unwrap();
         assert_eq!(saved.llama_idle_minutes, 7);
         assert_eq!(

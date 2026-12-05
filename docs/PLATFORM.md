@@ -347,13 +347,14 @@ Headless sessions may have no audio device, so the sound call fails soft.
   falls back to `SetClipboardImage` with PNG bytes from the app.
 - Clipboard manager: pull formats/data, ingest text or a supported raster image
   (PNG/JPEG/WebP/BMP). Images get an independent, byte-for-byte copy at `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the
-  original format, plus a WebP thumbnail, hidden OCR text and an image vector. No hardlinks.
+  original format, plus a WebP thumbnail, OCR text and an image vector. No hardlinks.
 - OCR region: selection → text only → clipboard text + text history row; no image file.
 - Region selectors (`AreaSelector`) are one full-stage modal widget. Right-click during a
   left-button drag resets `_start`/`_last`, hides the rectangle and keeps the selector open;
   the next left press starts a fresh region.
-- The manager window shows thumbnails and opens the full-resolution manager copy in an
-  in-window preview page.
+- The manager window shows thumbnails and a truncated OCR preview; More Info shows the full OCR
+  text and caption. The outward `Search` D-Bus method still returns `[image]`. Clicking an image
+  opens the full-resolution manager copy in an in-window preview page.
 
 ## Embedder measured on this machine
 

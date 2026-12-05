@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -5,11 +6,34 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+const API_KEYS_PATTERN: &str =
+    r"(?i)\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b";
+const PEM_KEYS_PATTERN: &str = r"-----BEGIN [A-Z ]*PRIVATE KEY-----";
+const JWTS_PATTERN: &str = r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}";
+const PASSWORD_ASSIGNMENTS_PATTERN: &str =
+    r"(?i)(api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*\S{8,}";
+
+/// Built-in patterns from 1.6.x configs. Older files listed these in
+/// `patterns`; they are now compiled from the independent switches instead.
+const LEGACY_DEFAULT_PATTERNS: [&str; 4] = [
+    API_KEYS_PATTERN,
+    PEM_KEYS_PATTERN,
+    JWTS_PATTERN,
+    PASSWORD_ASSIGNMENTS_PATTERN,
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub excluded_apps: Vec<String>,
+    /// Extra user-supplied regexes. Built-in categories use the flags below.
     pub patterns: Vec<String>,
+    pub filter_excluded_apps: bool,
+    pub filter_api_keys: bool,
+    pub filter_pem_keys: bool,
+    pub filter_jwts: bool,
+    pub filter_password_assignments: bool,
+    pub filter_card_numbers: bool,
     pub max_text_bytes: usize,
     pub max_image_bytes: usize,
     pub llama_idle_minutes: u64,
@@ -28,12 +52,13 @@ impl Default for Config {
                 "bitwarden".into(),
                 "seahorse".into(),
             ],
-            patterns: vec![
-                r"(?i)\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b".into(),
-                r"-----BEGIN [A-Z ]*PRIVATE KEY-----".into(),
-                r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}".into(),
-                r"(?i)(api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*\S{8,}".into(),
-            ],
+            patterns: Vec::new(),
+            filter_excluded_apps: true,
+            filter_api_keys: true,
+            filter_pem_keys: true,
+            filter_jwts: true,
+            filter_password_assignments: true,
+            filter_card_numbers: true,
             max_text_bytes: 1_048_576,
             max_image_bytes: 33_554_432,
             llama_idle_minutes: 10,
@@ -45,14 +70,65 @@ impl Default for Config {
     }
 }
 
+/// One independently switchable secret-filter group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilterKind {
+    ExcludedApps,
+    ApiKeys,
+    PemKeys,
+    Jwts,
+    PasswordAssignments,
+    CardNumbers,
+}
+
+impl FilterKind {
+    pub fn is_enabled(self, config: &Config) -> bool {
+        match self {
+            Self::ExcludedApps => config.filter_excluded_apps,
+            Self::ApiKeys => config.filter_api_keys,
+            Self::PemKeys => config.filter_pem_keys,
+            Self::Jwts => config.filter_jwts,
+            Self::PasswordAssignments => config.filter_password_assignments,
+            Self::CardNumbers => config.filter_card_numbers,
+        }
+    }
+
+    pub fn set_enabled(self, config: &mut Config, enabled: bool) {
+        match self {
+            Self::ExcludedApps => config.filter_excluded_apps = enabled,
+            Self::ApiKeys => config.filter_api_keys = enabled,
+            Self::PemKeys => config.filter_pem_keys = enabled,
+            Self::Jwts => config.filter_jwts = enabled,
+            Self::PasswordAssignments => config.filter_password_assignments = enabled,
+            Self::CardNumbers => config.filter_card_numbers = enabled,
+        }
+    }
+}
+
+/// Trim, drop empty entries, and deduplicate excluded application names by
+/// their case-insensitive form while preserving the first spelling.
+pub fn normalize_excluded_apps(apps: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    apps.into_iter()
+        .map(|app| app.trim().to_owned())
+        .filter(|app| !app.is_empty())
+        .filter(|app| seen.insert(app.to_ascii_lowercase()))
+        .collect()
+}
+
 pub fn load_config(path: &Path) -> Result<Config> {
     if !path.exists() {
         return Ok(Config::default());
     }
     let raw = fs::read_to_string(path)
         .with_context(|| format!("reading secrets config {}", path.display()))?;
-    let config: Config = serde_json::from_str(&raw)
+    let mut config: Config = serde_json::from_str(&raw)
         .with_context(|| format!("parsing secrets config {}", path.display()))?;
+    // Older configs carried the built-in regexes in `patterns`. Drop those
+    // entries; the built-ins now follow the independent switches.
+    config
+        .patterns
+        .retain(|pattern| !LEGACY_DEFAULT_PATTERNS.contains(&pattern.as_str()));
     Ok(config)
 }
 
@@ -92,15 +168,20 @@ pub enum DropReason {
 
 #[derive(Debug)]
 pub struct SecretFilter {
+    excluded_apps_enabled: bool,
     excluded_apps: Vec<String>,
-    patterns: Vec<Regex>,
+    /// Extra user-supplied patterns; always applied.
+    custom_patterns: Vec<Regex>,
+    /// Enabled built-in category patterns.
+    secret_patterns: Vec<Regex>,
+    filter_card_numbers: bool,
     max_text_bytes: usize,
     max_image_bytes: usize,
 }
 
 impl SecretFilter {
     pub fn new(config: &Config) -> Result<Self> {
-        let patterns = config
+        let custom_patterns = config
             .patterns
             .iter()
             .map(|pattern| {
@@ -108,13 +189,35 @@ impl SecretFilter {
             })
             .collect::<Result<Vec<_>>>()?;
 
+        let mut secret_patterns = Vec::new();
+        for (enabled, pattern, label) in [
+            (config.filter_api_keys, API_KEYS_PATTERN, "API keys"),
+            (config.filter_pem_keys, PEM_KEYS_PATTERN, "PEM keys"),
+            (config.filter_jwts, JWTS_PATTERN, "JWTs"),
+            (
+                config.filter_password_assignments,
+                PASSWORD_ASSIGNMENTS_PATTERN,
+                "password assignments",
+            ),
+        ] {
+            if enabled {
+                secret_patterns.push(
+                    Regex::new(pattern)
+                        .with_context(|| format!("compiling built-in {label} pattern"))?,
+                );
+            }
+        }
+
         Ok(Self {
+            excluded_apps_enabled: config.filter_excluded_apps,
             excluded_apps: config
                 .excluded_apps
                 .iter()
                 .map(|app| app.to_ascii_lowercase())
                 .collect(),
-            patterns,
+            custom_patterns,
+            secret_patterns,
+            filter_card_numbers: config.filter_card_numbers,
             max_text_bytes: config.max_text_bytes,
             max_image_bytes: config.max_image_bytes,
         })
@@ -127,14 +230,16 @@ impl SecretFilter {
     /// Returns the reason an entry must be dropped, or None if it may be stored.
     /// Callers must never log the text itself.
     pub fn should_drop(&self, text: &str, source_app: Option<&str>) -> Option<DropReason> {
-        if let Some(app) = source_app {
-            let app = app.to_ascii_lowercase();
-            if self
-                .excluded_apps
-                .iter()
-                .any(|excluded| app.contains(excluded))
-            {
-                return Some(DropReason::ExcludedApp);
+        if self.excluded_apps_enabled {
+            if let Some(app) = source_app {
+                let app = app.to_ascii_lowercase();
+                if self
+                    .excluded_apps
+                    .iter()
+                    .any(|excluded| app.contains(excluded))
+                {
+                    return Some(DropReason::ExcludedApp);
+                }
             }
         }
 
@@ -142,11 +247,16 @@ impl SecretFilter {
             return Some(DropReason::TooLarge);
         }
 
-        if self.patterns.iter().any(|pattern| pattern.is_match(text)) {
+        if self
+            .custom_patterns
+            .iter()
+            .chain(&self.secret_patterns)
+            .any(|pattern| pattern.is_match(text))
+        {
             return Some(DropReason::Pattern);
         }
 
-        if contains_card_number(text) {
+        if self.filter_card_numbers && contains_card_number(text) {
             return Some(DropReason::CardNumber);
         }
 
@@ -268,6 +378,85 @@ mod tests {
             filter().should_drop("order 1234 5678 9012 3456", None),
             None
         );
+    }
+
+    #[test]
+    fn filters_can_be_disabled_independently() {
+        let config = Config {
+            filter_api_keys: false,
+            filter_card_numbers: true,
+            ..Config::default()
+        };
+        let filter = SecretFilter::new(&config).unwrap();
+        assert_eq!(
+            filter.should_drop("token sk-abcdefghijklmnop1234", None),
+            None
+        );
+        assert_eq!(
+            filter.should_drop("4111 1111 1111 1111", None),
+            Some(DropReason::CardNumber)
+        );
+
+        let config = Config {
+            filter_card_numbers: false,
+            filter_api_keys: true,
+            ..Config::default()
+        };
+        let filter = SecretFilter::new(&config).unwrap();
+        assert_eq!(filter.should_drop("4111 1111 1111 1111", None), None);
+        assert_eq!(
+            filter.should_drop("token sk-abcdefghijklmnop1234", None),
+            Some(DropReason::Pattern)
+        );
+    }
+
+    #[test]
+    fn excluded_apps_can_be_disabled() {
+        let config = Config {
+            filter_excluded_apps: false,
+            ..Config::default()
+        };
+        let filter = SecretFilter::new(&config).unwrap();
+        assert_eq!(filter.should_drop("hello", Some("KeePassXC")), None);
+    }
+
+    #[test]
+    fn filter_kind_updates_config() {
+        let mut config = Config::default();
+        assert!(FilterKind::Jwts.is_enabled(&config));
+        FilterKind::Jwts.set_enabled(&mut config, false);
+        assert!(!FilterKind::Jwts.is_enabled(&config));
+        assert!(FilterKind::ApiKeys.is_enabled(&config));
+    }
+
+    #[test]
+    fn legacy_default_patterns_are_removed_but_custom_ones_survive() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipshot-config-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let raw = serde_json::json!({
+            "patterns": [
+                API_KEYS_PATTERN,
+                PEM_KEYS_PATTERN,
+                r"my-custom-secret",
+            ],
+            "filter_api_keys": false,
+        });
+        std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+
+        let config = load_config(&path).unwrap();
+        assert_eq!(config.patterns, vec!["my-custom-secret".to_owned()]);
+        assert!(!config.filter_api_keys);
+        assert!(config.filter_card_numbers);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

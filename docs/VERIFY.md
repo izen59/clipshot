@@ -128,7 +128,8 @@ Secrets:
 cargo test --lib --no-default-features secrets
 ```
 
-Expected: excluded app, API key, PEM, JWT, assignment, Luhn card and size tests pass.
+Expected: excluded app, API key, PEM, JWT, assignment, Luhn card, size and independent-toggle tests
+pass.
 Copy a password from KeePassXC; it must not appear. Copy `sk-` text; it must not appear.
 
 ## 4. S2 — UI and paste
@@ -170,9 +171,9 @@ described in ADR-004. Do not paper over it with delays.
 ### Clipboard manager window
 
 1. `Super+Shift+V`: the search field is focused and the first row is selected.
-2. Type a word that only appears in a screenshot's hidden OCR text (e.g. `port`). The image row
-   appears with `[image]`; the OCR text must not be visible. Keyword results update immediately;
-   semantic results may replace them after a short typing pause.
+2. Type a word that only appears in a screenshot's OCR text (e.g. `port`). The image row appears
+   with a truncated OCR preview; More Info shows the full text with a copy button. Keyword results
+   update immediately; semantic results may replace them after a short typing pause.
 3. Click All, Text, Images and Pinned. Images shows only thumbnails; Pinned shows pinned rows;
    Text shows only text rows.
 4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page. A
@@ -229,6 +230,24 @@ described in ADR-004. Do not paper over it with delays.
    `0`, start the server, and verify it stays running past the idle period.
 7. Settings actions must not delete or modify `~/Pictures/clipshot`.
 
+### Privacy and filtering
+
+1. Open Settings: the Privacy and filtering group shows six switches (excluded apps, API keys,
+   PEM blocks, JWTs, password assignments, card numbers), all on, and the default excluded-app
+   list in the entry row.
+2. Turn **API keys** off, copy a fake `sk-...` value, and confirm a row appears. Turn it back on
+   and repeat: the value must be dropped. Use fake values and Forget the test row afterwards.
+3. Repeat with **Payment card numbers** and a Luhn-valid fake number such as `4111 1111 1111
+   1111`; it must be stored only while the card filter is off.
+4. Edit **Excluded applications**, add a test name, press Apply, reopen Settings, and confirm the
+   list is trimmed/deduplicated and persisted in `config.json`. Remove the test name.
+5. If a password manager is available, turn the excluded-app filter off and copy from it: the
+   item must appear. Turn the filter back on and repeat: it must be dropped.
+6. Add a custom regex to `patterns` in `config.json`, restart, and confirm it still filters even
+   with the built-in switches off. Remove it afterwards.
+7. Toggling filters or editing exclusions must not add, remove or modify existing history rows,
+   and text/image size limits must remain active.
+
 ### Hotkeys
 
 1. Open Settings: the Hotkeys group lists Clipboard manager, Screenshot region/window/monitor
@@ -278,13 +297,14 @@ vector per image, `preview pixels: PASS` for the feedback overlay, `Search("port
 use")` returning a screenshot row, and `Forget` removing the manager copy while leaving the
 Pictures file. The generic JPEG must be stored with
 a `.jpg` extension and the clipboard must advertise `image/jpeg`; the manager also sniffs the real
-format. The script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
-rows as `[image]` even when OCR text is present, so the manager never displays it.
+format. The script prints its temp artifact directory. `Item::display_text` is unit-tested to
+render image rows as `[image]` on the outward Search API, while `Item::row_text` exposes the OCR
+preview in the manager window.
 
 Screenshot actions themselves perform no OCR. The clipboard manager OCRs the copied image for
-indexing and the history window only shows `[image]`. `OcrRegion` shares the detector/recognizer
-and filters low-confidence/single-glyph lines. If OCR text is noisy, raise `MIN_REC_CONFIDENCE`
-or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the probe.
+indexing; rows show a truncated OCR preview and More Info shows the full text. `OcrRegion` shares
+the detector/recognizer and filters low-confidence/single-glyph lines. If OCR text is noisy, raise
+`MIN_REC_CONFIDENCE` or `MIN_BOX_HEIGHT` in `src/ocr.rs` and re-run the probe.
 
 Real-session checks:
 
@@ -336,8 +356,8 @@ Capture checks:
    - a PNG appears in `~/Pictures/clipshot`, named `clipshot-YYYY-MM-DDTHH:MM:SS.png` in
      local time (a `-N` suffix means two captures shared the same second);
    - only after the clipboard notification, a new image item appears with a thumbnail and a
-     manager-owned path under `~/.local/share/clipshot/images`, showing `[image]` — the OCR
-     text is stored for search but must not be visible;
+     manager-owned path under `~/.local/share/clipshot/images`. The row shows a truncated OCR
+     preview; More Info shows the full extracted text;
    - the thumbnail is visible in the list and clicking it opens the full-resolution preview;
    - deleting or renaming the Pictures PNG does not break the preview (independent copy);
    - `Forget` removes the manager copy but leaves `~/Pictures/clipshot` alone;
@@ -419,11 +439,12 @@ Expected: the `EADDRINUSE` item in the top 3 (after embeddings are backfilled/in
 The nested harness performs this automatically: it captures a fixture containing `EADDRINUSE`,
 waits for vectors, then calls `Search("port already in use")` and requires the screenshot row id
 in the result. A passing run means embeddings, server supervision and RRF are working end to end.
-Image rows return `[image]`, so the OCR text is never exposed by `Search`.
+Image rows return `[image]` from `Search`, so OCR text is not exposed by the outward API (the
+manager rows/More Info do show it).
 
 Screenshot rows embed the image through the pinned mmproj revision. Expect no
 `image embedding unavailable` line; the semantic query above should retrieve a screenshot either
-from its hidden OCR text (FTS) or its image vector. If the projector is missing, the hidden OCR
+from its stored OCR text (FTS) or its image vector. If the projector is missing, the stored OCR
 text is embedded instead.
 
 Kill the child (`pkill -f llama-server`) and search again:
@@ -477,7 +498,7 @@ Expected:
 2. Right-click an image row (or use its ⋮ menu): **Extract with VLM** must list Markdown, code,
    LaTeX, JSON, Read text again and Describe. The image preview header has the same menu. An image
    with OCR text must also show **Copy text (OCR)**; copying it must put the extracted text on the
-   clipboard without displaying it in the manager.
+   clipboard, and the same text must be visible in the row preview and More Info.
 3. Choose **Copy as code** on a code screenshot. A `VLM · Code` preview must open with the exact
    code in a monospace view; the Copy button sets the clipboard. The result must not create a
    history row by itself.
@@ -487,13 +508,13 @@ Expected:
    very short OCR text are described; turn it on to describe everything. Settings must show the
    described/total count and progress when **Generate** is used.
 6. Copy an image with no OCR text, wait for its caption, and search for a word from that caption.
-   The image row must appear and still render as `[image]`; the description must not appear in
+   The image row must appear (as `[image]` when no OCR exists); the description must not appear in
    the row or search output.
 7. The image row must now show the `Described` check badge. Open **More Info** and verify it shows
-   the full description, model/prompt version, description-embedding dimensions, image file size
-   and dimensions, vector dimensions, OCR character count (`used for search, not shown`), SHA-256
-   and path. The description copy button must set the clipboard. Text rows must open More Info with
-   character/byte counts instead of image fields.
+   the full description, the full OCR text (when present), model/prompt version,
+   description-embedding dimensions, image file size and dimensions, vector dimensions, SHA-256
+   and path. The description and OCR copy buttons must set the clipboard. Text rows must open More
+   Info with character/byte counts instead of image fields.
 8. Disable descriptions or press **Clear**: the **Search descriptions** toggle must switch off,
    `Described` badges disappear after refresh, caption rows are gone, keyword/vector search
    returns to its previous results, and OCR text/image vectors are untouched. Enabling the toggle

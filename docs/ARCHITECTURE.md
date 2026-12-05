@@ -82,7 +82,7 @@ Meta.Selection owner-changed
   -> app calls GetClipboardFormats()
   -> reject if x-kde-passwordManagerHint is present
   -> if an image/* format exists, prefer it (png first); otherwise request text/plain
-  -> image: hash, keep an independent full-resolution copy, thumbnail, hidden OCR, vector
+  -> image: hash, keep an independent full-resolution copy, thumbnail, OCR text, vector
   -> text: hash, insert/dedupe in SQLite; FTS trigger indexes it immediately
   -> enqueue embedding asynchronously
 ```
@@ -150,8 +150,9 @@ a supported raster image (PNG/JPEG/WebP/BMP). Images win over text representatio
    extension. The write goes to a private temporary file, is fsynced, and is renamed into place;
    no hardlinks: the manager copy and `~/Pictures/clipshot` are fully independent;
 3. downscale a WebP thumbnail (the image is decoded once and the same pixels feed OCR);
-4. OCR for search and the explicit **Copy text (OCR)** action (`Item::display_text` renders
-   image rows as `[image]`);
+4. OCR for search and the explicit **Copy text (OCR)** action. The manager rows use
+   `Item::row_text` (OCR preview); the outward `Search` method keeps using `Item::display_text`
+   (`[image]` for images);
 5. insert the row (thumb, managed path, OCR text, source, hash);
 6. embed the image (OCR text is the vector fallback), prune old unpinned images, remove
    unreferenced manager-named files, refresh the UI.
@@ -202,10 +203,11 @@ One `AdwApplicationWindow` contains one `AdwNavigationView`. The main page holds
 second navigation page, so there is no second window and no dialog stacking.
 
 - The list is a `GtkListBox` in `SelectionMode::Multiple`. Text rows show a two-line preview and
-  a type icon; image rows show a 104×68 thumbnail and `[image]`. The manager never renders image
-  OCR text. Described images add a `Described` check badge. Ctrl+click toggles rows, Shift+click
-  selects a range, and Ctrl+A selects all visible rows. A selection bar appears for two or more
-  selected rows.
+  a type icon; image rows show a 104×68 thumbnail and a truncated OCR preview (or `[image]` when
+  no text was recognized). More Info shows the full OCR text for images. The outward `Search`
+  method still returns `[image]`, never OCR text. Described images add a `Described` check badge.
+  Ctrl+click toggles rows, Shift+click selects a range, and Ctrl+A selects all visible rows. A
+  selection bar appears for two or more selected rows.
 - Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
   `pinned = 1`). The same predicate is passed into `search::hybrid_filtered` and applied again
   before rendering.
@@ -236,22 +238,24 @@ second navigation page, so there is no second window and no dialog stacking.
   Previews are pushed one level at a time, so a VLM result returns to the image preview with
   Back. `ShowHistory`/Settings still pop to the list.
 - **More Info** is available from every row. `Db::item_details` supplies type, source/time,
-  pinned state, ID, SHA-256, path, file size and image dimensions, vector dimensions, OCR
-  character count, and—for images—the generated search description with model/prompt version
-  and description-vector dimensions. The caption is shown only here; OCR text is never shown.
-  Text rows show character and byte counts. The description has a Copy button.
+  pinned state, ID, SHA-256, path, file size and image dimensions, vector dimensions, the full
+  OCR text for images, and—for images—the generated search description with model/prompt version
+  and description-vector dimensions. The full OCR text and caption are visible here; rows show
+  only a truncated OCR preview. Both have copy buttons. Text rows show character and byte counts.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
   image files; can optimize the database, rebuild FTS, reindex missing/malformed text, image and
   caption vectors, start/restart/stop the embedding child, edit its idle timeout, and record/reset
   the five global hotkeys. The hotkey editor checks for duplicate clipshot bindings and conflicts
   against GNOME Shell, window-manager and media-key schemas, and can restore GNOME's screenshot
-  shortcuts. The **Image understanding** group shows the VLM model/server, toggles image actions
-  and search descriptions, chooses sparse/all description coverage, generates or clears
-  descriptions, and edits the VLM idle timeout. **Clear** also turns automatic descriptions off so
-  the worker cannot immediately recreate them; enabling the toggle starts a fresh pass. DB checks
-  and maintenance run on `spawn_blocking`; reindex, caption generation and server actions run on
-  the Tokio runtime and post progress back to the GTK thread.
+  shortcuts. The **Privacy and filtering** group exposes independent switches for excluded apps,
+  API keys, PEM blocks, JWTs, password assignments and card numbers, plus an excluded-application
+  entry; changes rebuild the live `SecretFilter`. The **Image understanding** group shows the VLM
+  model/server, toggles image actions and search descriptions, chooses sparse/all description
+  coverage, generates or clears descriptions, and edits the VLM idle timeout. **Clear** also
+  turns automatic descriptions off so the worker cannot immediately recreate them; enabling the
+  toggle starts a fresh pass. DB checks and maintenance run on `spawn_blocking`; reindex, caption
+  generation and server actions run on the Tokio runtime and post progress back to the GTK thread.
 - Indexing status is not polled. `Item.embedded` is true only for a valid 256-d vector, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
@@ -315,11 +319,11 @@ temporary file and renamed; startup and post-ingest cleanup remove only unrefere
 manager-named files (`<64 hex>.<ext>`). `Forget` (single or a multi-selection) deletes the
 rows in one transaction, along with the FTS entries, vectors, captions and manager-owned image
 copies; FTS triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never
-deleted. Batch Copy includes text rows only; image OCR is copied only through its explicit
-**Copy text (OCR)** action.
+deleted. Batch Copy includes text rows only; image OCR leaves the manager only through the
+explicit **Copy text (OCR)** action (rows and More Info may display it).
 
-Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
-used for search and explicit copying; the manager never displays it. Full images live under
+Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text used for
+search, row previews and More Info. Full images live under
 `$XDG_DATA_HOME/clipshot/images` (manager, original format) and `~/Pictures/clipshot`
 (user-visible screenshots), never inside SQLite. Unpinned image history is capped at 500 rows /
 2 GiB of managed files and pruned oldest-first; pinned rows are exempt. OCR actions create no
@@ -332,6 +336,8 @@ image at all.
 - DB: `Arc<Db>` with a `Mutex<Connection>`; operations are short and parameterised. Move long
   work off the GTK thread when ingest/OCR grows. Clipboard pulls take a Tokio ingest lock so
   their OCR and writes are serialized.
+- Secret filtering lives in `Arc<Mutex<SecretFilter>>`; Settings rebuilds it from the current
+  flags/list and swaps it atomically. A poisoned lock fails closed (items are dropped).
 - Both model children share one `ManagedServer` lifecycle helper (`infer.rs`): lazy start,
   restart a dead child, health status, guarded idle stop, and explicit shutdown. The embedding
   module adds its request guard; `vlm.rs` adds its one-generation request mutex.

@@ -23,9 +23,10 @@ the region selector, and paste injection.
 - **Optional local image understanding** with VisionPsy2: Markdown, code, LaTeX, JSON, read-text
   and describe actions, plus opt-in search descriptions for images.
 - **More Info** for every item: source, time, hash, storage path, image size, vector dimensions,
-  OCR character count, and the search description when one exists.
+  the recognized OCR text, and the search description when one exists.
 - **Settings and maintenance**: database health checks, VACUUM/optimize, FTS rebuild, embedding
-  reindex, llama-server controls and idle timeouts, and a hotkey editor.
+  reindex, llama-server controls and idle timeouts, a hotkey editor, and an independent privacy
+  filter editor.
 - **Local-only and private by default**: secret filtering, no clipboard contents in logs, no
   network traffic outside `127.0.0.1`.
 
@@ -108,8 +109,8 @@ and clears clipshot's conflicting screenshot keys.
 
 `Super+Shift+V` opens the manager with the search field focused.
 
-- **Search** runs full-text and semantic matching over text and image contents. Image OCR is
-  never displayed; image rows show `[image]`.
+- **Search** runs full-text and semantic matching over text and image contents. Image rows show a
+  truncated OCR preview when text was recognized, or `[image]` when it was not.
 - **Filters** switch between All, Text, Images and Pinned.
 - **Keyboard:** Up/Down move, Enter pastes text or opens an image preview, Ctrl+P pins, Ctrl+F
   focuses search, Ctrl+A selects all, Ctrl+, opens Settings, and Delete forgets the selection.
@@ -117,6 +118,8 @@ and clears clipshot's conflicting screenshot keys.
   pin/unpin and forget.
 - **Row menu (⋮ or right-click):** paste, copy, preview, More Info, pin/forget, Copy text (OCR)
   for images, and optional VLM actions.
+- **More Info** shows the full OCR text for images, with a copy button, alongside the generated
+  search description when one exists.
 - **Pause** stops recording and shows a Resume banner.
 
 ### Screenshots and OCR
@@ -161,9 +164,10 @@ so they are not immediately regenerated; enable the toggle again to rebuild them
 | `${XDG_PICTURES_DIR:-$HOME/Pictures}/clipshot` | User-visible screenshots |
 | `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models` | OCR, embedding and optional VLM models |
 
-`config.json` supports excluded applications, secret-detection regexes, text/image size limits,
-llama-server idle timeouts, and the VLM action/description switches. Hotkeys are edited in
-Settings and stored in the GNOME extension schema, not in `config.json`.
+`config.json` supports the independent privacy-filter switches, the excluded-app list, custom
+secret-detection regexes (always applied), text/image size limits, llama-server idle timeouts and
+the VLM switches. The privacy fields are also editable in Settings; hotkeys are edited in Settings
+and stored in the GNOME extension schema, not in `config.json`.
 
 Environment overrides:
 
@@ -182,14 +186,18 @@ clipshot --version
 
 ## Privacy and security
 
-- Clipboard text is filtered for excluded apps, API keys, PEM blocks, JWTs, password-style
-  assignments, Luhn-valid card numbers and size limits before storage.
-- Image OCR exists for search and the explicit **Copy text (OCR)** action. The manager never
-  displays it in rows, search results, previews or More Info.
-- Clipboard contents, OCR text, captions and image bytes are never logged.
+- Secret filtering is configurable in **Settings → Privacy and filtering**. Excluded
+  applications (comma-separated WM class substrings), API keys, PEM private-key blocks, JWTs,
+  password-style assignments and card numbers can each be enabled independently. Text/image size
+  limits always apply. Additional custom regexes can be added to `config.json`.
+- Image OCR is used for keyword and semantic search, shown as a truncated preview in image rows,
+  and shown in full on **More Info** with a copy action. The outward D-Bus `Search` method still
+  returns `[image]` for image rows. OCR text is never logged.
+- Clipboard contents, OCR text, captions, query text and image bytes are never logged.
 - At runtime, the only network traffic is to the local llama-server on `127.0.0.1`.
-- The database and managed images are private to the user. The database stores no full image
-  bytes: only a thumbnail, managed path, OCR text, vectors, and metadata.
+- The full-resolution image is saved as a manager-owned file under `images/` (`0600`, directory
+  `0700`). The database stores only a thumbnail, managed path, OCR text, vectors and metadata,
+  never the full image bytes. Both the database and the image files are private to the user.
 - No telemetry, cloud services, accounts or uploads.
 
 See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and failure modes.

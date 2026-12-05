@@ -83,7 +83,7 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     paths.ensure()?;
     let config = clipshot::secrets::load_config(&paths.config_path)?;
     let idle_minutes = config.llama_idle_minutes;
-    let filter = Arc::new(clipshot::secrets::SecretFilter::new(&config)?);
+    let filter = clipshot::secrets::SecretFilter::new(&config)?;
     let db = Arc::new(Db::open(&paths.db_path)?);
     let paths = Arc::new(paths);
     let infer = Arc::new(Infer::new((*paths).clone()));

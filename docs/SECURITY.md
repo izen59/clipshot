@@ -25,20 +25,22 @@ the user's own processes, but:
 
 `src/secrets.rs` applies, in order:
 
-- **Excluded app:** WM_CLASS contains one of the configured app names (default: keepassxc,
-  1password, bitwarden, seahorse), case-insensitive.
-- **Size:** text longer than `max_text_bytes` (default 1 MB) is dropped.
+- **Excluded app** (switchable): WM_CLASS contains one of the configured app names (default:
+  keepassxc, 1password, bitwarden, seahorse), case-insensitive.
+- **Size:** text longer than `max_text_bytes` (default 1 MB) is dropped. This is always on.
 - **Image size:** clipboard images larger than `max_image_bytes` (default 32 MiB) are dropped
-  before decoding or copying.
-- **Patterns:** compiled regexes from config (API keys, PEM blocks, JWTs, generic
-  secret/password assignments).
-- **Card numbers:** 13–19 digit runs validated with Luhn.
+  before decoding or copying. This is always on.
+- **Built-in patterns** (switchable independently): API keys, PEM blocks, JWTs, generic
+  secret/password assignments.
+- **Custom patterns:** any additional regexes in `patterns` are always applied.
+- **Card numbers** (switchable): 13–19 digit runs validated with Luhn.
 
-The config lives at `${XDG_CONFIG_HOME}/clipshot/config.json`; the exclusion list is data, not
-code. Invalid regexes are a startup error, not a silent skip. The Settings page updates the
-runtime fields (`llama_idle_minutes` and the VLM toggles/timeouts) by writing a private temporary
-file and renaming it (`0600`). The file never contains clipboard content. Self-write detection
-stores only a SHA-256 of the text clipshot just wrote, never the text itself.
+The built-in pattern switches and the excluded-application list are in **Settings → Privacy and
+filtering**; the same fields live in `${XDG_CONFIG_HOME}/clipshot/config.json`. Invalid custom
+regexes are a startup/Settings error, not a silent skip. The Settings page writes runtime fields
+(`llama_idle_minutes`, the VLM switches/timeouts, and privacy filters) through a private
+temporary file renamed into place (`0600`). The file never contains clipboard content. Self-write
+detection stores only a SHA-256 of the text clipshot just wrote, never the text itself.
 
 This is best-effort. Pattern misses are possible; the product must never claim it catches all
 secrets.
@@ -47,9 +49,10 @@ secrets.
 
 - Text entries: the text, source app, timestamp, SHA-256.
 - Image entries: a downscaled thumbnail (WebP), manager-owned full-resolution path, OCR text,
-  source app, timestamp, SHA-256. The OCR text exists for search and an explicit
-  **Copy text (OCR)** action; it is never displayed by the manager and never logged. Image bytes
-  are **not** stored in SQLite.
+  source app, timestamp, SHA-256. The OCR text is used for search, shown as a truncated preview
+  in image rows, shown in full on **More Info**, and copyable through **Copy text (OCR)**. It is
+  never logged. Full image bytes are **not** stored in SQLite; the full-resolution file lives at
+  the manager-owned path below.
 - The manager writes an independent, byte-for-byte copy to
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (file `0600`, directory `0700`), preserving the
   original format. Writes use a private temporary file, fsync and rename; startup and post-ingest
@@ -63,8 +66,8 @@ secrets.
   the manager copy and the database row; it never deletes a Pictures file.
 - Audio is not used; the app disables the mmproj audio encoder so it is not loaded.
 - Vectors: 256 little-endian f32 values per item. Image vectors are image embeddings from
-  the pinned EmbeddingGemma-2 projector; if it is absent, the hidden OCR text is embedded
-  instead. The OCR text is never logged or shown in the UI.
+  the pinned EmbeddingGemma-2 projector; if it is absent, the stored OCR text is embedded
+  instead. OCR text is never logged.
 
 ## At rest
 
@@ -98,7 +101,8 @@ After the commit it removes the manager-owned image file if the stored path is u
 best-effort; a failed unlink is logged without content.
 
 Batch Copy writes only the selected text rows to the clipboard, joined with newlines. Image
-rows contribute nothing, so hidden image OCR text never leaves the manager.
+rows contribute nothing, so batch copy never includes image OCR. OCR leaves the manager only
+through the explicit **Copy text (OCR)** action or the More Info copy button.
 
 There is no soft-delete and no trash. The database operation is immediate. Verify with
 `docs/VERIFY.md`.
@@ -133,8 +137,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - Both services are on the session bus, same user. There is no authentication because the bus
   is already per-user.
 - `Search` returns stored text for text rows and `[image]` for image rows. Any same-user process
-  could read text history; this is inherent to a user-level clipboard manager. Hidden image OCR
-  text is never returned by `Search`.
+  could read text history; this is inherent to a user-level clipboard manager. Image OCR is never
+  returned by `Search`; it can be visible in the manager UI but is not part of the outward result.
 - The desktop entry runs `clipshot --show`, which only calls `ShowHistory` on the resident app;
   it has no access to clipboard contents, capture, or storage beyond that method.
 - The extension is trusted code running in gnome-shell. Do not let the app send arbitrary
@@ -171,8 +175,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   They are shown only in the user-initiated **More Info** page, never sent over the network, and
   removed by clearing the feature. Clearing invalidates in-flight generation, deletes caption
   vectors with their caption, and turns automatic descriptions off so they cannot immediately
-  return. OCR text remains hidden everywhere. Action results are shown only in the user-initiated
-  preview and copied only on request.
+  return. OCR text is visible only in the manager rows/More Info and is never logged. Action
+  results are shown only in the user-initiated preview and copied only on request.
 - The VLM child only talks to `127.0.0.1`; it adds no network egress.
 
 ## Image preview

@@ -5,6 +5,7 @@ use anyhow::Result;
 use crate::db::{Db, DbStats};
 use crate::infer::{self, ServerStatus};
 use crate::paths::Paths;
+use crate::secrets::{Config, FilterKind};
 
 #[derive(Debug, Clone)]
 pub struct DbSnapshot {
@@ -45,10 +46,47 @@ pub struct VlmSnapshot {
 }
 
 #[derive(Debug, Clone)]
+pub struct PrivacySnapshot {
+    pub excluded_apps: Vec<String>,
+    pub excluded_apps_enabled: bool,
+    pub api_keys_enabled: bool,
+    pub pem_keys_enabled: bool,
+    pub jwts_enabled: bool,
+    pub password_assignments_enabled: bool,
+    pub card_numbers_enabled: bool,
+}
+
+impl PrivacySnapshot {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            excluded_apps: config.excluded_apps.clone(),
+            excluded_apps_enabled: config.filter_excluded_apps,
+            api_keys_enabled: config.filter_api_keys,
+            pem_keys_enabled: config.filter_pem_keys,
+            jwts_enabled: config.filter_jwts,
+            password_assignments_enabled: config.filter_password_assignments,
+            card_numbers_enabled: config.filter_card_numbers,
+        }
+    }
+
+    pub fn is_enabled(&self, kind: FilterKind) -> bool {
+        match kind {
+            FilterKind::ExcludedApps => self.excluded_apps_enabled,
+            FilterKind::ApiKeys => self.api_keys_enabled,
+            FilterKind::PemKeys => self.pem_keys_enabled,
+            FilterKind::Jwts => self.jwts_enabled,
+            FilterKind::PasswordAssignments => self.password_assignments_enabled,
+            FilterKind::CardNumbers => self.card_numbers_enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct SettingsSnapshot {
     pub db: DbSnapshot,
     pub llama: LlamaSnapshot,
     pub vlm: VlmSnapshot,
+    pub privacy: PrivacySnapshot,
     pub idle_minutes: u64,
 }
 
@@ -74,6 +112,7 @@ pub fn snapshot(
     let stats = db.stats()?;
     let (image_files, image_bytes, missing_image_files) = image_store_stats(db, paths)?;
     let llama_status = infer::status(paths);
+    let config = crate::secrets::load_config(&paths.config_path)?;
 
     Ok(SettingsSnapshot {
         db: DbSnapshot {
@@ -96,6 +135,7 @@ pub fn snapshot(
             server,
         },
         vlm,
+        privacy: PrivacySnapshot::from_config(&config),
         idle_minutes,
     })
 }
