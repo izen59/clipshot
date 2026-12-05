@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod db;
 pub mod dbus;
+pub mod image_edit;
 pub mod infer;
 pub mod mmproj;
 pub mod ocr;

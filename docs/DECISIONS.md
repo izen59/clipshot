@@ -448,3 +448,25 @@ and can be cleared. Actions remain preview-first because model output is untrust
 translation are intentionally absent; freeform image questions and batch VLM actions are
 deferred. The feature is removable by deleting the model, disabling the toggles, clearing the
 caption tables, or removing `src/vlm.rs` and its hooks.
+
+## ADR-027 — Image preview is an interactive canvas
+
+**Context:** The old image preview was a static `GtkPicture`. Users need zoom, pan, image copy,
+cropping and Save As, and a VLM result opened from the preview used to replace it because
+`present_preview` popped to the list first.
+
+**Decision:** Render the preview as a `GtkScrolledWindow` + `GtkPicture` sized to
+`image × zoom`, with a floating toolbar for Fit, 1:1, zoom, Copy, Crop and Save As. Drag pans the
+scroll adjustments; Ctrl+scroll zooms. Crop mode overlays a selection on the picture and maps
+display coordinates back to source pixels; copy/save act on the selection without modifying the
+original. Copy uses the normal `SetClipboardImage` path (so original copies dedupe/refresh and
+crops create history rows); Save As uses `GtkFileDialog` and refuses to overwrite the managed
+copy. Previews are pushed one navigation level at a time, so Back returns to the image preview;
+Escape pops one level, while `ShowHistory`/Settings still reset to the list. Pure crop/encode
+helpers live in `src/image_edit.rs`.
+
+**Consequences:** The original manager image is never edited. Copying a crop intentionally adds a
+new image history row; saving does not. Very large images can make decode/encode slow, so those
+operations run off the GTK thread. EXIF-rotated photos remain a quality risk until orientation is
+normalized. Fit is recalculated on first map; window resizes keep the current zoom until the user
+presses Fit.

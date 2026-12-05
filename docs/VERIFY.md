@@ -499,7 +499,26 @@ Expected:
 11. The journal must contain IDs, timings and error classes only — never image text, captions or
     action results.
 
-## 10. Troubleshooting
+## 10. Image preview controls
+
+1. Open an image from the list. The preview must start fitted with a bottom toolbar showing zoom
+   out, percentage, zoom in, Fit, 1:1, Copy, Crop and Save As.
+2. Zoom in/out and press Fit/1:1; the percentage and picture size must change. Ctrl+scroll zooms;
+   dragging the image pans when it is larger than the viewport.
+3. Press Copy on the full image. The clipboard must contain `image/png`; the original item is
+   deduped and refreshed in history (no duplicate row with the same SHA).
+4. Press Crop, drag a rectangle, and check the displayed source-pixel size. **Copy crop** must put
+   a PNG of exactly that size on the clipboard and create a new image history row. **Cancel**
+   must clear the selection and restore normal zoom/pan.
+5. **Save crop** / **Save As…** must open the file dialog in `~/Pictures/clipshot` with
+   `clipshot-<id>[-crop].png`. Saving must write the expected dimensions, must not add history,
+   and must refuse to overwrite the manager-owned image path.
+6. Open **Extract with VLM** from the image preview, choose an action, then press Back or Escape.
+   It must return to the image preview, not the clipboard list.
+7. Very large images should not freeze the window while copying or saving; encode/write work runs
+   off the GTK thread.
+
+## 11. Troubleshooting
 
 | Symptom | Check |
 |---|---|

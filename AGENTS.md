@@ -66,6 +66,7 @@ src/paths.rs      XDG/model/llama path resolution
 src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode, width policy
 src/infer.rs      llama-server supervision, GPU/CPU offload, text/image embeddings
 src/vlm.rs        optional VLM runtime: separate llama-server, image actions and captions
+src/image_edit.rs pure preview crop geometry, PNG encoding and save helpers
 src/mmproj.rs     one-time GGUF metadata patch: disable the unused audio encoder
 src/capture.rs    CaptureMode and extension capture proxy
 examples/ocr_probe.rs    dev-only OCR timing/accuracy probe
@@ -130,12 +131,14 @@ required for the real session to load changed extension code.
 | S3 | screenshot/OCR tools, clipboard image ingestion, managed image store, PP-OCRv6 | implemented; nested harness passes; real-session region/OCR/retry confirmed |
 | S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
 | S5 | VLM image actions and caption search | implemented; nested action menu, preview, caption worker and caption-only search pass; real-session checks pending |
+| S6 | interactive image preview: zoom/pan, copy, crop, Save As | implemented; nested zoom/pan/crop/copy/save and VLM-back checks pass |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
 manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
-multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
+multi-select with a batch bar and context menu, in-window text/image previews with zoom, pan,
+copy-image, crop and Save As, a pause banner,
 a Settings page with database health/maintenance, embedding-server controls, a hotkey editor and
 optional image understanding (VLM actions plus opt-in search descriptions), explicit
 **Copy text (OCR)**, empty states, per-item embedding/described status and a database-backed
@@ -292,6 +295,13 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `MenuButton::activate`; otherwise the popover can open empty. VLM result pages use unique
   navigation tags (`vlm-N`) so pushing a result from an open image preview cannot trigger
   `AdwNavigationView` duplicate-tag warnings.
+- `present_preview` must only push. Do not restore the old `pop_to_tag("main")`: Back/Escape on a
+  VLM result has to return to the image preview. Escape uses `pop_subpage` (one level);
+  `ShowHistory` and Settings use `close_subpage` (reset to main).
+- The image preview sizes a `GtkPicture` to `image × zoom` inside a scrolled window. Crop
+  coordinates are display coordinates divided by zoom; keep `src/image_edit.rs` as the single
+  mapping/encoding path. Copy image uses normal `SetClipboardImage` semantics (original dedupes,
+  crop becomes a new history row). Save As must never write over the item's manager-owned path.
 - Probe findings on the target machine: code, Markdown (tables/documents/UI/handwriting), LaTeX,
   receipt JSON and read-text (including rotated text OCR missed) are strong; CSV mangles thousands
   separators and chart values, and translation of short French/German phrases is unreliable.

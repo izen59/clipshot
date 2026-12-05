@@ -227,11 +227,14 @@ at lower weight; they never replace OCR or image vectors.
   OCR character count (`used for search, not shown`), and—for described images—the full search
   description, model/prompt version and description embedding. The description can be copied from
   here. Text rows show character and byte counts instead of image fields.
-- **Previews:** text opens a read-only preview with a Copy button; an image opens the
-  full-resolution manager copy in an in-window preview page, with an **Extract with VLM** menu
-  in the header. A VLM result opens its own preview with a Copy button. The back button returns
-  to the list. Image OCR text is never shown; a search description is shown only on the explicit
-  More Info page.
+- **Previews:** text opens a read-only preview with a Copy button. An image opens the
+  full-resolution manager copy in an in-window canvas with fit/zoom/pan controls, **Copy**,
+  **Crop** and **Save As…**, plus the **Extract with VLM** menu in the header. Copy uses the normal
+  clipboard path, so the original refreshes its history position and a crop becomes a new image
+  row. Crop mode draws a selection and offers **Copy crop** / **Save crop**; Save As writes outside
+  the manager store and never overwrites it. A VLM result opens on top of the image preview, so
+  Back returns to that preview. Image OCR text is never shown; a search description is shown only
+  on the explicit More Info page.
 - **Pause:** the header pause button stops recording and shows a banner with Resume.
 - **Settings:** the main menu opens an in-window Settings page (Ctrl+,). It shows database item,
   vector, storage and image-file counts; checks SQLite integrity, foreign keys, vector sizes and

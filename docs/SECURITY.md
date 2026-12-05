@@ -170,6 +170,15 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   only in the user-initiated preview and copied only on request.
 - The VLM child only talks to `127.0.0.1`; it adds no network egress.
 
+## Image preview
+
+- Copy image uses the normal extension clipboard path; original images dedupe by SHA and crops
+  can create a new image history row. Clipboard bytes are never logged.
+- Save As writes only to the user-selected path and refuses the manager-owned image path; it does
+  not modify history or the managed copy.
+- Crop/save encoding runs off the GTK thread and logs only item IDs, paths on failure, and error
+  classes.
+
 ## Failure modes
 
 - Missing models → OCR/semantic features disabled; text history still works.

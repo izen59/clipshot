@@ -9,6 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use clipshot::db::{Db, Item};
 use clipshot::dbus::{AppHandle, EmbeddingState, SettingsEvent, UiCommand};
+use clipshot::image_edit::{encode_png, fit_zoom, save_image_file, source_crop_rect, CropRect};
 use clipshot::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
 use clipshot::vlm::ImageAction;
 
@@ -159,6 +160,20 @@ row:selected .clipshot-row-menu {
 }
 .clipshot-preview {
   background-color: #151517;
+}
+.clipshot-image-toolbar {
+  background-color: alpha(@headerbar_bg_color, 0.86);
+  border: 1px solid alpha(@borders, 0.8);
+  border-radius: 999px;
+  padding: 4px 8px;
+}
+.clipshot-zoom-label {
+  min-width: 48px;
+  font-feature-settings: "tnum";
+}
+.clipshot-crop-selection {
+  border: 2px solid @accent_color;
+  background-color: alpha(@accent_color, 0.16);
 }
 .clipshot-preview-text {
   font-size: 1.05em;
@@ -628,6 +643,7 @@ pub fn build(
                         item.described = true;
                     }
                 }
+                UiCommand::Toast(text) => ui_for_commands.show_toast(text),
                 UiCommand::Settings(event) => ui_for_commands.handle_settings_event(event),
                 UiCommand::Quit => {
                     app_for_commands.quit();
@@ -855,7 +871,7 @@ impl Ui {
                             ui.window.set_visible(false);
                         }
                     } else {
-                        ui.close_subpage();
+                        ui.pop_subpage();
                     }
                     return glib::Propagation::Stop;
                 }
@@ -1801,6 +1817,15 @@ impl Ui {
         }
     }
 
+    /// Close one navigation level. Used by Escape so a VLM result returns to
+    /// the image preview that opened it instead of jumping to the list.
+    fn pop_subpage(self: &Rc<Self>) {
+        self.cancel_hotkey_record();
+        if !self.on_main_page() {
+            self.nav.pop();
+        }
+    }
+
     fn on_main_page(&self) -> bool {
         self.nav
             .visible_page()
@@ -1810,9 +1835,8 @@ impl Ui {
     }
 
     fn present_preview(self: &Rc<Self>, page: adw::NavigationPage) {
-        if !self.on_main_page() {
-            self.nav.pop_to_tag("main");
-        }
+        // Push on top of the current page. A VLM result opened from an image
+        // preview must return to that preview when the user presses Back.
         self.nav.push(&page);
     }
 
@@ -3122,6 +3146,489 @@ impl Ui {
         self.present_preview(page);
     }
     fn show_image_preview(self: &Rc<Self>, item: &Item) {
+        let Some(path) = item
+            .path
+            .as_deref()
+            .filter(|path| std::path::Path::new(path).is_file())
+            .map(str::to_owned)
+        else {
+            self.show_image_preview_fallback(item);
+            return;
+        };
+        let Ok((image_w, image_h)) = image::image_dimensions(&path) else {
+            self.show_image_preview_fallback(item);
+            return;
+        };
+
+        let picture = gtk::Picture::for_filename(&path);
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_can_shrink(true);
+        picture.set_halign(gtk::Align::Center);
+        picture.set_valign(gtk::Align::Center);
+        picture.set_size_request(image_w as i32, image_h as i32);
+        picture.set_cursor_from_name(Some("grab"));
+
+        let zoom = Rc::new(Cell::new(1.0f64));
+        let crop_mode = Rc::new(Cell::new(false));
+        let crop_display = Rc::new(Cell::new(None::<(f64, f64, f64, f64)>));
+        let crop_start = Rc::new(Cell::new(None::<(f64, f64)>));
+
+        let selection = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        selection.add_css_class("clipshot-crop-selection");
+        selection.set_visible(false);
+        let crop_fixed = gtk::Fixed::new();
+        crop_fixed.set_halign(gtk::Align::Fill);
+        crop_fixed.set_valign(gtk::Align::Fill);
+        crop_fixed.set_hexpand(true);
+        crop_fixed.set_vexpand(true);
+        crop_fixed.set_size_request(image_w as i32, image_h as i32);
+        crop_fixed.set_can_target(false);
+        crop_fixed.set_cursor_from_name(Some("crosshair"));
+        crop_fixed.put(&selection, 0.0, 0.0);
+
+        let content = gtk::Overlay::new();
+        content.set_child(Some(&picture));
+        content.add_overlay(&crop_fixed);
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .child(&content)
+            .build();
+        scrolled.set_hexpand(true);
+        scrolled.set_vexpand(true);
+        scrolled.add_css_class("clipshot-preview");
+
+        let zoom_out = preview_tool_button("zoom-out-symbolic", "Zoom out");
+        let zoom_label = gtk::Label::new(Some("100%"));
+        zoom_label.add_css_class("caption");
+        zoom_label.add_css_class("clipshot-zoom-label");
+        let zoom_in = preview_tool_button("zoom-in-symbolic", "Zoom in");
+        let fit = gtk::Button::with_label("Fit");
+        fit.add_css_class("flat");
+        let one_to_one = gtk::Button::with_label("1:1");
+        one_to_one.add_css_class("flat");
+        let copy = preview_tool_button("edit-copy-symbolic", "Copy image");
+        let crop = preview_tool_button("crop-symbolic", "Crop image");
+        let save = preview_tool_button("document-save-symbolic", "Save image as…");
+        let crop_size = gtk::Label::new(Some("Drag to select"));
+        crop_size.add_css_class("caption");
+        crop_size.add_css_class("clipshot-zoom-label");
+        crop_size.set_visible(false);
+        let cancel_crop = gtk::Button::with_label("Cancel");
+        cancel_crop.add_css_class("flat");
+        cancel_crop.set_visible(false);
+
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bar.add_css_class("clipshot-image-toolbar");
+        bar.set_halign(gtk::Align::Center);
+        bar.set_valign(gtk::Align::End);
+        bar.set_margin_bottom(18);
+        bar.set_margin_start(12);
+        bar.set_margin_end(12);
+        bar.append(&zoom_out);
+        bar.append(&zoom_label);
+        bar.append(&zoom_in);
+        bar.append(&fit);
+        bar.append(&one_to_one);
+        bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        bar.append(&copy);
+        bar.append(&crop);
+        bar.append(&save);
+        bar.append(&crop_size);
+        bar.append(&cancel_crop);
+
+        let toolbar_overlay = gtk::Overlay::new();
+        toolbar_overlay.set_child(Some(&scrolled));
+        toolbar_overlay.add_overlay(&bar);
+
+        let apply_zoom: Rc<dyn Fn(f64)> = {
+            let picture = picture.clone();
+            let crop_fixed = crop_fixed.clone();
+            let zoom_label = zoom_label.clone();
+            let zoom = zoom.clone();
+            let crop_display = crop_display.clone();
+            let selection = selection.clone();
+            let crop_size = crop_size.clone();
+            Rc::new(move |next: f64| {
+                let value = next.clamp(0.02, 8.0);
+                zoom.set(value);
+                let width = ((image_w as f64 * value).round() as i32).max(1);
+                let height = ((image_h as f64 * value).round() as i32).max(1);
+                picture.set_size_request(width, height);
+                crop_fixed.set_size_request(width, height);
+                zoom_label.set_text(&format!("{:.0}%", value * 100.0));
+                crop_display.set(None);
+                selection.set_visible(false);
+                crop_size.set_text("");
+            })
+        };
+
+        let initialized = Rc::new(Cell::new(false));
+        {
+            let weak_zoom = Rc::downgrade(&initialized);
+            let apply = apply_zoom.clone();
+            let attempts = Rc::new(Cell::new(0u32));
+            scrolled.connect_map(move |scrolled| {
+                if weak_zoom.upgrade().is_some_and(|flag| flag.get()) {
+                    return;
+                }
+                let scrolled = scrolled.clone();
+                let initialized = weak_zoom.clone();
+                let apply = apply.clone();
+                let attempts = attempts.clone();
+                glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+                    attempts.set(attempts.get() + 1);
+                    if initialized.upgrade().is_some_and(|flag| flag.get())
+                        || !scrolled.is_mapped()
+                        || attempts.get() > 40
+                    {
+                        return glib::ControlFlow::Break;
+                    }
+                    let width = scrolled.width();
+                    let height = scrolled.height();
+                    if width > 80 && height > 80 {
+                        if let Some(flag) = initialized.upgrade() {
+                            flag.set(true);
+                        }
+                        apply(fit_zoom(
+                            (width - 32).max(1) as f64,
+                            (height - 32).max(1) as f64,
+                            image_w,
+                            image_h,
+                        ));
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                });
+            });
+        }
+
+        {
+            let apply = apply_zoom.clone();
+            let scrolled = scrolled.clone();
+            fit.connect_clicked(move |_| {
+                let width = (scrolled.width() - 32).max(1) as f64;
+                let height = (scrolled.height() - 32).max(1) as f64;
+                apply(fit_zoom(width, height, image_w, image_h));
+            });
+        }
+        {
+            let apply = apply_zoom.clone();
+            let zoom = zoom.clone();
+            zoom_out.connect_clicked(move |_| apply(zoom.get() / 1.25));
+        }
+        {
+            let apply = apply_zoom.clone();
+            let zoom = zoom.clone();
+            zoom_in.connect_clicked(move |_| apply(zoom.get() * 1.25));
+        }
+        {
+            let apply = apply_zoom.clone();
+            one_to_one.connect_clicked(move |_| apply(1.0));
+        }
+
+        let drag = gtk::GestureDrag::new();
+        let drag_start = Rc::new(Cell::new((0.0f64, 0.0f64)));
+        {
+            let hadjustment = scrolled.hadjustment();
+            let vadjustment = scrolled.vadjustment();
+            let start = drag_start.clone();
+            let crop_mode = crop_mode.clone();
+            let start_begin = start.clone();
+            let hadjustment_begin = hadjustment.clone();
+            let vadjustment_begin = vadjustment.clone();
+            drag.connect_drag_begin(move |_, _, _| {
+                start_begin.set((hadjustment_begin.value(), vadjustment_begin.value()));
+            });
+            drag.connect_drag_update(move |_, offset_x, offset_y| {
+                if crop_mode.get() {
+                    return;
+                }
+                hadjustment.set_value((start.get().0 - offset_x).max(hadjustment.lower()));
+                vadjustment.set_value((start.get().1 - offset_y).max(vadjustment.lower()));
+            });
+        }
+        picture.add_controller(drag);
+
+        let crop_gesture = gtk::GestureDrag::new();
+        {
+            let crop_mode_begin = crop_mode.clone();
+            let crop_start_begin = crop_start.clone();
+            let crop_display_begin = crop_display.clone();
+            let selection_begin = selection.clone();
+            let crop_size_begin = crop_size.clone();
+            crop_gesture.connect_drag_begin(move |_, x, y| {
+                if !crop_mode_begin.get() {
+                    return;
+                }
+                crop_start_begin.set(Some((x, y)));
+                crop_display_begin.set(None);
+                selection_begin.set_visible(false);
+                crop_size_begin.set_text("Drag to select");
+            });
+
+            let crop_mode_update = crop_mode.clone();
+            let crop_start_update = crop_start.clone();
+            let crop_display_update = crop_display.clone();
+            let selection_update = selection.clone();
+            let crop_fixed_update = crop_fixed.clone();
+            let crop_size_update = crop_size.clone();
+            let zoom_update = zoom.clone();
+            crop_gesture.connect_drag_update(move |_, offset_x, offset_y| {
+                if !crop_mode_update.get() {
+                    return;
+                }
+                let Some((start_x, start_y)) = crop_start_update.get() else {
+                    return;
+                };
+                let scale = zoom_update.get();
+                let display_w = image_w as f64 * scale;
+                let display_h = image_h as f64 * scale;
+                let x0 = start_x.min(start_x + offset_x).clamp(0.0, display_w);
+                let y0 = start_y.min(start_y + offset_y).clamp(0.0, display_h);
+                let x1 = start_x.max(start_x + offset_x).clamp(0.0, display_w);
+                let y1 = start_y.max(start_y + offset_y).clamp(0.0, display_h);
+                let width = x1 - x0;
+                let height = y1 - y0;
+                if width < 1.0 || height < 1.0 {
+                    crop_display_update.set(None);
+                    selection_update.set_visible(false);
+                    return;
+                }
+                crop_display_update.set(Some((x0, y0, width, height)));
+                crop_fixed_update.move_(&selection_update, x0.round(), y0.round());
+                selection_update.set_size_request(width.round() as i32, height.round() as i32);
+                selection_update.set_visible(true);
+                if let Some(source) =
+                    source_crop_rect((x0, y0, width, height), scale, image_w, image_h)
+                {
+                    crop_size_update.set_text(&format!("{} × {}", source.width, source.height));
+                }
+            });
+
+            let crop_mode_end = crop_mode.clone();
+            let crop_display_end = crop_display.clone();
+            let selection_end = selection.clone();
+            let crop_size_end = crop_size.clone();
+            crop_gesture.connect_drag_end(move |_, _, _| {
+                if !crop_mode_end.get() {
+                    return;
+                }
+                if let Some((_, _, width, height)) = crop_display_end.get() {
+                    if width < 4.0 || height < 4.0 {
+                        crop_display_end.set(None);
+                        selection_end.set_visible(false);
+                        crop_size_end.set_text("Drag to select");
+                    }
+                }
+            });
+        }
+        crop_fixed.add_controller(crop_gesture);
+
+        let set_crop_mode: Rc<dyn Fn(bool)> = {
+            let crop_mode = crop_mode.clone();
+            let crop_fixed = crop_fixed.clone();
+            let crop_display = crop_display.clone();
+            let selection = selection.clone();
+            let crop_size = crop_size.clone();
+            let cancel_crop = cancel_crop.clone();
+            let copy = copy.clone();
+            let save = save.clone();
+            let zoom_controls = vec![
+                zoom_out.clone(),
+                zoom_in.clone(),
+                fit.clone(),
+                one_to_one.clone(),
+            ];
+            Rc::new(move |active: bool| {
+                crop_mode.set(active);
+                crop_fixed.set_can_target(active);
+                cancel_crop.set_visible(active);
+                crop_size.set_visible(active);
+                for control in &zoom_controls {
+                    control.set_sensitive(!active);
+                }
+                if active {
+                    crop_size.set_text("Drag to select");
+                } else {
+                    crop_display.set(None);
+                    selection.set_visible(false);
+                    crop_size.set_text("");
+                }
+                copy.set_tooltip_text(Some(if active { "Copy crop" } else { "Copy image" }));
+                save.set_tooltip_text(Some(if active {
+                    "Save crop as…"
+                } else {
+                    "Save image as…"
+                }));
+            })
+        };
+        {
+            let set_crop_mode = set_crop_mode.clone();
+            let crop_mode = crop_mode.clone();
+            crop.connect_clicked(move |_| set_crop_mode(!crop_mode.get()));
+        }
+        {
+            let set_crop_mode = set_crop_mode.clone();
+            cancel_crop.connect_clicked(move |_| set_crop_mode(false));
+        }
+
+        let crop_for_action: Rc<dyn Fn() -> Result<Option<CropRect>, &'static str>> = {
+            let crop_mode = crop_mode.clone();
+            let crop_display = crop_display.clone();
+            let zoom = zoom.clone();
+            Rc::new(move || {
+                if !crop_mode.get() {
+                    return Ok(None);
+                }
+                let Some(display) = crop_display.get() else {
+                    return Err("Drag to select an area first");
+                };
+                source_crop_rect(display, zoom.get(), image_w, image_h)
+                    .ok_or("Selection is too small")
+                    .map(Some)
+            })
+        };
+
+        {
+            let handle = self.handle.clone();
+            let path = path.clone();
+            let crop_for_action = crop_for_action.clone();
+            copy.connect_clicked(move |_| {
+                let crop = match crop_for_action() {
+                    Ok(crop) => crop,
+                    Err(message) => {
+                        handle.toast(message);
+                        return;
+                    }
+                };
+                let handle = handle.clone();
+                let path = path.clone();
+                std::thread::spawn(
+                    move || match encode_png(std::path::Path::new(&path), crop) {
+                        Ok(png) => handle.copy_image(png),
+                        Err(error) => {
+                            eprintln!("clipshot: encoding image copy failed: {error}");
+                            handle.toast("Could not encode image");
+                        }
+                    },
+                );
+            });
+        }
+
+        {
+            let handle = self.handle.clone();
+            let path = path.clone();
+            let crop_for_action = crop_for_action.clone();
+            let window = self.window.clone();
+            let item_id = item.id;
+            save.connect_clicked(move |_| {
+                let crop = match crop_for_action() {
+                    Ok(crop) => crop,
+                    Err(message) => {
+                        handle.toast(message);
+                        return;
+                    }
+                };
+                let default_name = if crop.is_some() {
+                    format!("clipshot-{item_id}-crop.png")
+                } else {
+                    format!("clipshot-{item_id}.png")
+                };
+                let dialog = gtk::FileDialog::builder()
+                    .title("Save image")
+                    .initial_name(&default_name)
+                    .build();
+                let pictures = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Pictures)
+                    .unwrap_or_else(|| gtk::glib::home_dir().join("Pictures"));
+                let directory = pictures.join("clipshot");
+                let _ = std::fs::create_dir_all(&directory);
+                dialog.set_initial_folder(Some(&gtk::gio::File::for_path(directory)));
+                let handle = handle.clone();
+                let path = path.clone();
+                let keep_dialog = dialog.clone();
+                dialog.save(
+                    Some(&window),
+                    None::<&gtk::gio::Cancellable>,
+                    move |result| {
+                        let _keep_dialog = keep_dialog;
+                        let Ok(file) = result else {
+                            return;
+                        };
+                        let Some(destination) = file.path() else {
+                            handle.toast("Could not choose a file");
+                            return;
+                        };
+                        if destination == std::path::Path::new(&path) {
+                            handle.toast("Choose a different file name");
+                            return;
+                        }
+                        let destination = if destination.extension().is_none() {
+                            destination.with_extension("png")
+                        } else {
+                            destination
+                        };
+                        let handle = handle.clone();
+                        let path = path.clone();
+                        std::thread::spawn(move || {
+                            match save_image_file(std::path::Path::new(&path), crop, &destination) {
+                                Ok(()) => handle.toast("Image saved"),
+                                Err(error) => {
+                                    eprintln!("clipshot: saving image failed: {error}");
+                                    handle.toast("Could not save image");
+                                }
+                            }
+                        });
+                    },
+                );
+            });
+        }
+
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        {
+            let apply = apply_zoom.clone();
+            let zoom = zoom.clone();
+            let crop_mode = crop_mode.clone();
+            scroll.connect_scroll(move |controller, _dx, dy| {
+                if crop_mode.get() {
+                    return glib::Propagation::Proceed;
+                }
+                if controller
+                    .current_event_state()
+                    .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                {
+                    let factor = if dy < 0.0 { 1.15 } else { 0.87 };
+                    apply(zoom.get() * factor);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
+        scrolled.add_controller(scroll);
+
+        let header = preview_header("Image preview", &item_meta(item));
+        if self.handle.vlm_actions_enabled() {
+            header.pack_end(&self.vlm_menu_button(item));
+        }
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
+        toolbar.set_content(Some(&toolbar_overlay));
+
+        let page = adw::NavigationPage::builder()
+            .tag("preview")
+            .title("Image preview")
+            .child(&toolbar)
+            .build();
+
+        self.present_preview(page);
+    }
+
+    fn show_image_preview_fallback(self: &Rc<Self>, item: &Item) {
         let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
         surface.add_css_class("clipshot-preview");
         surface.set_vexpand(true);
@@ -3130,22 +3637,7 @@ impl Ui {
         let texture = item.thumb.as_ref().and_then(|bytes| {
             gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes.clone())).ok()
         });
-
-        if let Some(path) = item
-            .path
-            .as_deref()
-            .filter(|path| std::path::Path::new(path).is_file())
-        {
-            let picture = gtk::Picture::for_filename(path);
-            picture.set_content_fit(gtk::ContentFit::Contain);
-            picture.set_hexpand(true);
-            picture.set_vexpand(true);
-            picture.set_margin_top(12);
-            picture.set_margin_bottom(12);
-            picture.set_margin_start(12);
-            picture.set_margin_end(12);
-            surface.append(&picture);
-        } else if let Some(texture) = texture {
+        if let Some(texture) = texture {
             let picture = gtk::Picture::for_paintable(&texture);
             picture.set_content_fit(gtk::ContentFit::Contain);
             picture.set_hexpand(true);
@@ -3168,7 +3660,6 @@ impl Ui {
         if self.handle.vlm_actions_enabled() {
             header.pack_end(&self.vlm_menu_button(item));
         }
-
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
@@ -3179,7 +3670,6 @@ impl Ui {
             .title("Image preview")
             .child(&toolbar)
             .build();
-
         self.present_preview(page);
     }
 
@@ -3570,6 +4060,15 @@ fn preview_header(title: &str, subtitle: &str) -> adw::HeaderBar {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(title, subtitle)));
     header
+}
+
+fn preview_tool_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .build();
+    button.add_css_class("flat");
+    button
 }
 
 fn chip(label: &str) -> gtk::ToggleButton {

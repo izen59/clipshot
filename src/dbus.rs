@@ -60,6 +60,7 @@ pub enum UiCommand {
     CaptionIndexed {
         id: i64,
     },
+    Toast(String),
     Settings(SettingsEvent),
     Quit,
 }
@@ -1092,6 +1093,25 @@ impl AppHandle {
                 eprintln!("clipshot: copy via extension failed: {error}");
             }
         });
+    }
+
+    /// Copy a PNG to the clipboard through the extension. This is a normal
+    /// clipboard copy: the manager will observe it and dedupe or add a row.
+    pub fn copy_image(&self, png: Vec<u8>) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            match handle.set_clipboard_image(&png).await {
+                Ok(()) => handle.send(UiCommand::Toast("Image copied".to_owned())),
+                Err(error) => {
+                    eprintln!("clipshot: copy image failed: {error}");
+                    handle.send(UiCommand::Toast("Could not copy image".to_owned()));
+                }
+            }
+        });
+    }
+
+    pub fn toast(&self, text: impl Into<String>) {
+        self.send(UiCommand::Toast(text.into()));
     }
 
     fn mark_written(&self, text: &str) {
