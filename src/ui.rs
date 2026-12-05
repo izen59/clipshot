@@ -766,17 +766,13 @@ impl Ui {
                                         | gtk::gdk::Key::F11
                                         | gtk::gdk::Key::F12
                                 );
-                            let strong = modifiers.intersects(
-                                gtk::gdk::ModifierType::CONTROL_MASK
-                                    | gtk::gdk::ModifierType::ALT_MASK
-                                    | gtk::gdk::ModifierType::SUPER_MASK,
-                            );
-                            if bare || strong {
+                            let has_modifier = !modifiers.is_empty();
+                            if bare || has_modifier {
                                 let accelerator = gtk::accelerator_name(key, modifiers).to_string();
                                 ui.commit_hotkey(&name, vec![accelerator]);
                             } else {
                                 ui.hotkey_message(
-                                    "Use Ctrl, Alt or Super plus a key, or a function key",
+                                    "Use Shift, Ctrl, Alt or Super plus a key, or a function key",
                                     true,
                                 );
                             }
