@@ -287,3 +287,20 @@ shows the big transparent clipboard rather than a small glyph on a tile. The che
 files live in `assets/` and are installed by `scripts/install.sh`. Renaming the app ID, icon
 name or desktop file requires updating all of them together. Replacing the panel icon changes
 `extension.js` and therefore needs one logout/login on Wayland.
+
+## ADR-020 — Panel button follows the resident app
+
+**Context:** The panel button belonged to the extension, not the app. Choosing Quit stopped the
+resident process but left the button in the panel, so its screenshot, OCR and History actions
+silently failed until the app was started again. The stale button looked functional.
+
+**Decision:** Watch `org.clipshot.App` with `Gio.bus_watch_name`. Add the panel button and its
+hotkeys when the name appears, and remove them when it vanishes. Keep the extension's
+`org.clipshot.Shell` service exported for the next app start. Starting the service or the
+desktop entry makes the app own the name again and restores the button.
+
+**Consequences:** Quit now behaves like quitting a tray app: the button disappears and no dead
+actions remain. A crash also hides the button until systemd restarts the service
+(`Restart=on-failure`). During logout the panel can dispose its actors before the bus watch
+fires, so the extension tracks the indicator's `destroy` signal and must not touch a disposed
+actor.

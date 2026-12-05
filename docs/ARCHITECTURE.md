@@ -257,7 +257,10 @@ image at all.
   embedding request starts a fresh server. There is no idle unload or backoff yet. VLM would be
   a second, lazy child later.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
-  --show` (and the desktop entry) activates the resident instance through `ShowHistory`.
+  --show` (and the desktop entry) activates the resident instance through `ShowHistory`. The
+  extension watches `org.clipshot.App` and adds the panel button plus hotkeys only while that
+  name is owned; `Quit` or a crash removes them. The extension's `org.clipshot.Shell` service
+  stays exported for the next app start, and starting the app re-adds the panel button.
 - The GTK application ID, window icon name, desktop file and Wayland WM class are all
   `org.clipshot.App`. `scripts/install.sh` installs `256x256` and `512x512` full-color PNGs,
   the `org.clipshot.App-symbolic.svg` panel glyph, and `org.clipshot.App.desktop` into the

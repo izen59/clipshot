@@ -153,6 +153,9 @@ Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
 Never move large images through JSON; D-Bus `ay` is fine.
 
+The extension adds the panel button and its hotkeys only while `org.clipshot.App` is owned
+(`Gio.bus_watch_name`). Quit or a crash removes them; starting the app re-adds them.
+
 ## Coding rules
 
 - Keep the core (`src/lib.rs` and modules) free of GTK imports; only `main.rs`/`ui.rs` may use
@@ -229,6 +232,10 @@ Never move large images through JSON; D-Bus `ay` is fine.
   smaller than the other indicators. The glyph is `org.clipshot.App-symbolic`; changing its
   size/padding or the button class requires a logout/login to reload
   `extension.js`/`stylesheet.css`.
+- Do not add the panel button unconditionally in `enable()`. It follows `org.clipshot.App`
+  through `Gio.bus_watch_name`, so Quit/crash removes it and starting the app restores it.
+  Keep the indicator's `destroy` handler in sync: the panel can dispose actors before the bus
+  watch fires during logout, and touching a disposed actor logs a `Gjs-CRITICAL`.
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.

@@ -163,8 +163,9 @@ gsettings reset org.gnome.shell.keybindings screenshot-window
 Screenshots play the system screen-capture sound and show a small preview at the bottom-right
 for about 2.4 seconds. In the region selector, right-clicking while you are still holding the
 left button discards the current rectangle and lets you draw again. The panel icon menu
-exposes the three screenshot actions, OCR, History, Pause and Quit. Screenshot actions only
-save a PNG to
+exposes the three screenshot actions, OCR, History, Pause and Quit. Quit stops the resident
+app and removes the panel button/hotkeys; starting clipshot again from the app grid, dash, or
+service brings them back. Screenshot actions only save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
 The clipboard manager sees the new clipboard owner, pulls the image, keeps its own independent
 byte-for-byte copy under `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (original format), and

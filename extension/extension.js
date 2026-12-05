@@ -567,6 +567,7 @@ class ClipboardService {
         areaPromisified: proto._original_screenshot_area !== undefined,
         windowPromisified: proto._original_screenshot_window !== undefined,
         formats: this._formats().length,
+        indicator: Boolean(this._extension._indicator),
       };
       invocation.return_value(
         new GLib.Variant('(s)', [JSON.stringify(info)])
@@ -928,14 +929,57 @@ export default class ClipshotExtension extends Extension {
     this._clipboardService = new ClipboardService(this);
     this._clipboardService.enable();
 
-    this._indicator = new ClipshotIndicator(this);
-    Main.panel.addToStatusArea(this.uuid, this._indicator, 1, 'right');
-    this._indicator.enableKeybindings();
+    this._indicator = null;
+    // The panel button lives as long as the resident app does. Watching the
+    // bus name removes it on Quit (or a crash) and brings it back when the
+    // service or the desktop entry starts the app again.
+    this._appWatchId = Gio.bus_watch_name(
+      Gio.BusType.SESSION,
+      APP_BUS,
+      Gio.BusNameWatcherFlags.NONE,
+      () => this._addIndicator(),
+      () => this._removeIndicator()
+    );
+  }
+
+  _addIndicator() {
+    if (this._indicator)
+      return;
+
+    const indicator = new ClipshotIndicator(this);
+    // The panel can dispose its actors first during logout; keep our handle in
+    // sync so the bus-watch callback does not touch a destroyed object.
+    indicator.connect('destroy', () => {
+      if (this._indicator === indicator)
+        this._indicator = null;
+    });
+
+    this._indicator = indicator;
+    Main.panel.addToStatusArea(this.uuid, indicator, 1, 'right');
+    indicator.enableKeybindings();
+  }
+
+  _removeIndicator() {
+    const indicator = this._indicator;
+    this._indicator = null;
+    if (!indicator)
+      return;
+
+    try {
+      indicator.destroy();
+    } catch (error) {
+      // On logout the panel can be disposed before the bus watch fires.
+      console.debug(`clipshot: indicator already disposed: ${error.message}`);
+    }
   }
 
   disable() {
-    this._indicator?.destroy();
-    this._indicator = null;
+    if (this._appWatchId) {
+      Gio.bus_unwatch_name(this._appWatchId);
+      this._appWatchId = 0;
+    }
+
+    this._removeIndicator();
 
     this._clipboardService?.disable();
     this._clipboardService = null;

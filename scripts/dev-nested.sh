@@ -317,5 +317,40 @@ if [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind=
     fail "no image row stored"
 fi
 
+echo "--- panel indicator follows app lifetime"
+panel_state() {
+    gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
+        --method org.clipshot.Shell.Debug
+}
+panel_state | grep -q '"indicator":true' \
+    || fail "panel indicator is missing while the app is running"
+
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Quit
+for _ in $(seq 1 40); do
+    busctl --user list 2>/dev/null | grep -q 'org.clipshot.App' || break
+    sleep 0.25
+done
+if busctl --user list 2>/dev/null | grep -q 'org.clipshot.App'; then
+    fail "Quit did not stop the resident app"
+fi
+sleep 0.5
+panel_state | grep -q '"indicator":false' \
+    || fail "panel indicator did not disappear after Quit"
+
+XDG_DATA_HOME="$DATA" XDG_CONFIG_HOME="$CONFIG" XDG_PICTURES_DIR="$TMP/pictures" \
+    CLIPSHOT_MODEL_DIR="$MODELS" ORT_DYLIB_PATH="$ORT_LIB" \
+    CLIPSHOT_LLAMA_SERVER="$LLAMA_SERVER" \
+    "$BIN" --hidden > "$TMP/app-after-quit.log" 2>&1 &
+APP_PID=$!
+for _ in $(seq 1 80); do
+    busctl --user list 2>/dev/null | grep -q 'org.clipshot.App' && break
+    sleep 0.25
+done
+busctl --user list 2>/dev/null | grep -q 'org.clipshot.App' \
+    || fail "app did not restart after Quit"
+sleep 0.5
+panel_state | grep -q '"indicator":true' \
+    || fail "panel indicator did not return when the app restarted"
+
 echo "PASS: nested screenshot/clipboard harness"
 echo "artifacts: $TMP"

@@ -141,6 +141,8 @@ scalable SVG is deliberately not installed. `clipshot --show` calls `ShowHistory
 resident app over D-Bus; the desktop entry uses it. The panel button uses
 `org.clipshot.App-symbolic`; the dock and app grid use the PNGs. The panel button fills the
 panel height and uses a 10px hpadding so its hover pill matches the other panel indicators.
+The button itself follows the `org.clipshot.App` bus name: it is added when the resident app
+owns the name and removed on Quit or a crash, so a stopped service leaves no dead panel entry.
 
 ## Nested development shell
 

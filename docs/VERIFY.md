@@ -247,6 +247,12 @@ gsettings get org.gnome.shell.keybindings screenshot-window
 The panel icon menu should show only Screenshot region, Screenshot window, Screenshot monitor,
 OCR region, then History, Pause and Quit. There is no full-screen item and no W/F/M/O shortcut.
 
+Quit lifecycle: with the panel button visible, choose Quit. The resident app must exit
+(`busctl --user list | grep org.clipshot.App` returns nothing) and the panel button must
+disappear. Start clipshot again from the app grid or dash: the window opens and the panel
+button returns. On logout, the journal must not show a `Gjs-CRITICAL` mentioning
+`ClipshotIndicator`.
+
 Region selector cancel: start dragging a region, then press the right mouse button while still
 holding the left button. The rectangle should disappear while the dimmed selector stays open;
 release, then drag a new region normally. Escape still cancels the whole selector.
