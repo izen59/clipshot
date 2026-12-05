@@ -19,7 +19,7 @@ the user's own processes, but:
 
 - Reject any clipboard advertising `x-kde-passwordManagerHint`. GNOME Clipboard History uses the
   same check before reading text.
-- The extension does not log clipboard contents.
+- The extension does not write clipboard contents to logs.
 
 ### 2. App, before insert
 
@@ -88,8 +88,8 @@ timings, source app *names* (not contents), error messages that do not embed cli
 Forbidden: the text of a copied/OCR'd item, image bytes, query text that could be a secret,
 full D-Bus payloads, model contents.
 
-`dbus.rs` logs `source_app` on `NotifyClipboardChanged`; that is an app name, not content. Keep
-it that way.
+`dbus.rs` logs method names, item IDs, byte counts and drop reasons; none of those contain
+clipboard text. Keep it that way.
 
 ## Forget and deletion
 
@@ -101,7 +101,7 @@ it that way.
 
 After the commit it removes the manager-owned image file if the stored path is under
 `$XDG_DATA_HOME/clipshot/images`. It never deletes a `~/Pictures/clipshot` file. File removal is
-best-effort; a failed unlink is logged without content.
+best-effort; a failed unlink records the error only.
 
 Batch Copy writes only the selected text rows to the clipboard, joined with newlines. Image
 rows contribute nothing, so batch copy never includes image OCR. OCR leaves the manager only
@@ -113,7 +113,7 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 ## Settings actions
 
 - Integrity checks run `PRAGMA quick_check`, `PRAGMA foreign_key_check` and vector-length
-  checks. They only read metadata; no item text or image bytes are logged.
+  checks. They only read metadata; item text and image bytes are not written to logs.
 - Optimize/VACUUM and FTS rebuild operate on the manager database. Reindex reads the
   manager-owned image file (or falls back to OCR text) to recover an item vector; caption
   vectors are rebuilt from their stored description text. Failures log the item ID and error only.
@@ -126,8 +126,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 
 ## Hotkeys
 
-- The app stores hotkeys only in the extension's GSettings schema; it never logs or stores
-  clipboard content while recording a shortcut.
+- The app stores hotkeys only in the extension's GSettings schema; the shortcut recorder does not
+  write clipboard content to logs or configuration.
 - `PauseHotkeys` temporarily disables clipshot's global bindings while a shortcut is recorded;
   it is re-enabled on save, cancel, page close, or window close.
 - Conflict warnings read only GNOME's keybinding schemas (Shell, WM, media keys). They cannot
@@ -142,8 +142,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - `Search` returns stored text for text rows and `[image]` for image rows. Any same-user process
   could read text history; this is inherent to a user-level clipboard manager. Image OCR is never
   returned by `Search`; it can be visible in the manager UI but is not part of the outward result.
-- The desktop entry runs `clipshot --show`, which only calls `ShowHistory` on the resident app;
-  it has no access to clipboard contents, capture, or storage beyond that method.
+- The desktop entry runs `clipshot --show`. With a resident app it only calls `ShowHistory` and
+  exits; without one it starts the normal app with the window visible.
 - The extension is trusted code running in gnome-shell. Do not let the app send arbitrary
   shell commands or file paths to it beyond the documented clipboard/capture/paste methods.
 - Never expose a method that deletes arbitrary files or writes arbitrary paths from the app.
@@ -157,9 +157,10 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - The portal fallback is not implemented. If it is added later, read the returned file URI,
   delete it (`Gio.File::delete`) and do not leave extra portal files in `~/Pictures`.
 - The screenshot feedback preview receives the same PNG bytes over D-Bus, decodes them in the
-  shell and drops the actor after ~2.4 s. It writes no file and logs no content.
-- Do not upload anything. The only network traffic allowed is `127.0.0.1` to llama-server.
-- `reqwest` is built without TLS for this reason; there is no external endpoint.
+  shell and drops the actor after ~2.4 s. It writes no file and does not write content to logs.
+- At runtime clipshot contacts only the loopback llama-server; there is no upload path or remote
+  endpoint. Model and llama.cpp downloads happen only when the fetch scripts are run.
+- `reqwest` is built without TLS, so the app has no HTTPS client.
 
 ## Model and binary supply chain
 
@@ -172,15 +173,15 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 ## VLM
 
 - The VLM probe is a manual developer tool; it may print fixture output to the terminal.
-- The resident app must never log VLM prompts, captions or action results; log IDs, timings and
-  error classes only.
+- The resident app must not write VLM prompts, captions or action results to logs; log IDs,
+  timings and error classes only.
 - Captions are local search metadata: never displayed on image rows and never returned by Search.
-  They are shown only in the user-initiated **More Info** page, never sent over the network, and
-  removed by clearing the feature. Clearing invalidates in-flight generation, deletes caption
+  They are shown only in the user-initiated **More Info** page, never sent to a remote service,
+  and removed by clearing the feature. Clearing invalidates in-flight generation, deletes caption
   vectors with their caption, and turns automatic descriptions off so they cannot immediately
   return. OCR text is visible only in the manager rows/More Info and is not written to log output.
   Action results are shown only in the user-initiated preview and copied only on request.
-- The VLM child only talks to `127.0.0.1`; it adds no network egress.
+- The VLM child only talks to `127.0.0.1`; it adds no internet egress.
 
 ## Image preview
 
@@ -189,8 +190,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   Clipboard bytes are not written to log output.
 - Save As writes only to the user-selected path and refuses the manager-owned image path; it does
   not modify history or the managed copy.
-- Crop/save encoding runs off the GTK thread and logs only item IDs, paths on failure, and error
-  classes.
+- Crop/save encoding runs off the GTK thread and reports errors without logging image bytes or OCR
+  text.
 
 ## Failure modes
 
@@ -199,7 +200,7 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - Missing VLM model → image actions hidden; captions stop; OCR/vector search unaffected.
 - Caption generation failure → that image is skipped for the run; no OCR, item vector or row is
   changed. Clearing descriptions removes only caption data.
-- Database write failure → log IDs/error class; do not log contents; do not corrupt the DB.
+- Database write failure → log IDs/error class; do not write contents to logs; do not corrupt the DB.
 - Extension absent → app still runs, history/search work, but there are no clipboard events,
   hotkeys, capture or paste. Capture does not currently fall back to the portal.
 - App absent → extension logs/ignores; clipboard changes are not buffered indefinitely.

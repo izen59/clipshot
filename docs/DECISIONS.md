@@ -140,8 +140,8 @@ own desktop activation is not used.
 FTS5 external content with explicit triggers. `Forget` deletes the row, FTS entry, vector and
 manager-owned image copy; it never deletes a `~/Pictures/clipshot` file. Image rows keep the
 thumb, manager-owned full-resolution path and OCR text for search, row previews, More Info and
-the explicit **Copy text (OCR)** action; bytes are never in SQLite. Full OCR visibility is
-described in ADR-029. Text rows live forever. Unpinned image history is capped at 500 rows /
+the explicit **Copy text (OCR)** action; full image bytes are not in SQLite. Full OCR visibility
+is described in ADR-029. Text rows live forever. Unpinned image history is capped at 500 rows /
 2 GiB and pruned oldest-first; pinned rows are exempt.
 
 **Consequences:** The manager owns a durable, self-contained image history: every copied image is
@@ -177,12 +177,14 @@ choice until the four-app matrix proves otherwise.
 ## ADR-013 — Secrets filtering at two layers
 
 **Decision:** The extension rejects any clipboard advertising `x-kde-passwordManagerHint` before
-data crosses D-Bus. The app additionally filters source app (config), regex patterns, Luhn card
-numbers and the 1 MB text cap. The exclusion list lives in
-`${XDG_CONFIG_HOME}/clipshot/config.json`, not in code.
+data crosses D-Bus. The app additionally applies configurable excluded-app, regex-category and
+Luhn card filters plus text/image size caps. The switches and exclusion list live in Settings and
+`${XDG_CONFIG_HOME}/clipshot/config.json`; built-in patterns are in code, and custom patterns
+remain in the config file.
 
 **Consequences:** Password-manager secrets are stopped as early as possible. Pattern misses are
-still possible, so the product must never log contents. See `docs/SECURITY.md`.
+still possible, so the product must not write clipboard contents to logs. See
+`docs/SECURITY.md`.
 
 ## ADR-014 — License deliberately undecided
 

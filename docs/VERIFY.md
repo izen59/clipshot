@@ -523,7 +523,7 @@ Expected:
    restarts it. `Quit` must leave no `llama-server` child behind.
 10. `clipshot --doctor` must report `vlm: ok`; `clipshot --backfill` must generate missing
     descriptions when search descriptions are enabled.
-11. The journal must contain IDs, timings and error classes only — never image text, captions or
+11. The journal must contain IDs, timings and error classes only — no image text, captions or
     action results.
 
 ## 10. Image preview controls
@@ -556,7 +556,7 @@ Expected:
 | `Screenshot is not allowed` | expected for D-Bus capture; our code must not use it |
 | OCR model errors | `clipshot --doctor`; rerun `scripts/fetch-models.sh`; checksum mismatch means redownload |
 | `libonnxruntime.so` not found | `ls /usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23`; set `ORT_DYLIB_PATH` |
-| app starts but no clipboard events | Copy a new value; check `NotifyClipboardChanged` in logs; verify the extension's owner-changed listener |
+| app starts but no clipboard events | Copy a new value; look for clipboard ingest/drop lines in `journalctl --user -u clipshot`; verify the extension's owner-changed listener |
 | capture says extension unavailable | expected; there is no portal fallback—enable the extension/log in again |
 | llama-server not ready | `~/.local/share/clipshot/bin/llama-server --version`; port conflict; check journal |
 

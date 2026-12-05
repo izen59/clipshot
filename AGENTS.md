@@ -9,7 +9,7 @@ Operational contract for anyone (human or agent) changing clipshot.
 3. `docs/PLATFORM.md` — verified GNOME 50/Wayland facts and traps.
 4. `docs/DECISIONS.md` — why the design is what it is; do not re-litigate silently.
 5. `docs/VERIFY.md` — how to prove a stage works.
-6. `docs/SECURITY.md` — what must never be stored or logged.
+6. `docs/SECURITY.md` — what must not be stored or written to logs.
 
 ## Non-negotiables
 
@@ -24,10 +24,10 @@ Operational contract for anyone (human or agent) changing clipshot.
   `$XDG_PICTURES_DIR/clipshot` and copy it to the clipboard. They must not insert history rows,
   OCR, or embed. The clipboard manager observes every clipboard change and owns history: it
   ingests text and supported raster images (PNG/JPEG/WebP/BMP), OCRs images for search and
-  copying, and embeds them. Image OCR may be shown in manager rows and More Info; never log it,
-  and keep the outward `Search` D-Bus method returning `[image]`. The database never holds full
-  image bytes: only a thumbnail, the managed path, OCR text and a vector. OCR actions save no
-  image.
+  copying, and embeds them. Image OCR may be shown in manager rows and More Info; do not write
+  it to logs, and keep the outward `Search` D-Bus method returning `[image]`. The database never
+  holds full image bytes: only a thumbnail, the managed path, OCR text and a vector. OCR actions
+  save no image.
 - **Images are manager-owned.** A copied image gets an independent, byte-for-byte copy at
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving its original format and
   extension. Never hardlink it to `~/Pictures/clipshot`; duplicate storage is intentional so the
@@ -321,8 +321,8 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   dimensions and caption model/version. `Item.described` drives the `Described` badge;
   `CaptionIndexed` updates the visible badge live without rebuilding the list.
 - **Copy text (OCR)** is the explicit clipboard action for image rows. It calls `copy_text` and is
-  shown only when OCR text exists. Rows and More Info may display OCR text, but it must never be
-  logged or included in the outward `Search` response.
+  shown only when OCR text exists. Rows and More Info may display OCR text, but it must not be
+  written to logs or included in the outward `Search` response.
 - The row menu must build its model in the popover's `show` handler, not only in
   `MenuButton::activate`; otherwise the popover can open empty. VLM result pages use unique
   navigation tags (`vlm-N`) so pushing a result from an open image preview cannot trigger

@@ -27,7 +27,8 @@ the region selector, and paste injection.
 - **Settings and maintenance**: database health checks, VACUUM/optimize, FTS rebuild, embedding
   reindex, llama-server controls and idle timeouts, a hotkey editor, and an independent privacy
   filter editor.
-- **Local-only and private by default**: configurable secret filtering and no internet access.
+- **Local-only and private by default**: configurable secret filtering and no runtime internet
+  access.
 
 ## Requirements
 
@@ -192,10 +193,10 @@ clipshot --version
 - Image OCR is used for keyword and semantic search, shown as a truncated preview in image rows,
   and shown in full on **More Info** with a copy action. The outward D-Bus `Search` method still
   returns `[image]` for image rows.
-- **Everything is local at runtime.** The history database, managed images, OCR text, captions,
-  search queries and models stay on this machine. The only runtime network call is to the local
-  llama-server on `127.0.0.1`; clipshot does not send data over the internet. There is no
-  telemetry, cloud service, account or upload.
+- **Everything is local at runtime.** History, manager-owned images, OCR text and captions are
+  stored on this machine; search queries are processed locally using local model files. The only
+  runtime network call is to the local llama-server on `127.0.0.1`; clipshot does not send data
+  over the internet. There is no telemetry, cloud service, account or upload.
 - The full-resolution image is saved as a manager-owned file under `images/` (`0600`, directory
   `0700`). The database stores only a thumbnail, managed path, OCR text, vectors and metadata,
   never the full image bytes. Both the database and the image files are private to the user.
