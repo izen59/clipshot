@@ -54,8 +54,8 @@ Operational contract for anyone (human or agent) changing clipshot.
 
 ```
 src/lib.rs        core library (no GTK, testable without dev packages)
-src/main.rs       binary: CLI, tokio runtime, zbus setup, GTK lifecycle
-src/ui.rs         the single GTK window (compact/expanded)
+src/main.rs       binary: CLI (`--hidden`, `--show`, `--doctor`, `--backfill`), zbus setup
+src/ui.rs         the single GTK window, filters, previews and embedding status
 src/dbus.rs       org.clipshot.App interface + UiCommand
 src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
 src/search.rs     FTS query sanitising + reciprocal-rank fusion
@@ -70,7 +70,8 @@ examples/embed_probe.rs  dev-only llama-server/vector probe
 extension/        GJS shell extension: hotkeys, selector, clipboard, capture, feedback
 extension/schemas/org.clipshot.keys.gschema.xml   keybindings + paste mode
 scripts/          fetch-models, fetch-llama, install, dev-nested, dev-nested-paste
-packaging/        clipshot.service
+packaging/        clipshot.service, org.clipshot.App.desktop.in
+assets/           icon sources and installed square icon variants; see assets/README.md
 docs/             architecture, decisions, platform, verify, security
 ```
 
@@ -214,6 +215,11 @@ Never move large images through JSON; D-Bus `ay` is fine.
 - `GApplication` parses process arguments. Parse clipshot's own flags first and pass only the
   program name to `run_with_args(&["clipshot"])`; otherwise `--hidden` aborts startup with
   `Unknown option --hidden`.
+- The GTK app ID, window icon name, desktop file name and Wayland WM class are all
+  `org.clipshot.App`. If the dash icon or association breaks, check
+  `~/.local/share/applications/org.clipshot.App.desktop` (`Icon=org.clipshot.App`) and both
+  installed hicolor icons. `clipshot --show` activates the resident app; do not rename one of
+  these identities without updating the others.
 - GObject widget subclasses in the extension must use `GObject.registerClass` and `_init`.
   A plain `constructor()` on `PanelMenu.Button` throws
   `Tried to construct an object without a GType`.

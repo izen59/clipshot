@@ -121,9 +121,12 @@ sampled into images and uses the vision encoder.
 ./scripts/install.sh
 ```
 
-This builds the binary, installs the extension and systemd user unit, copies a default
-config, and starts the service. On Wayland a **newly installed extension is only discovered
-at session start**: log out and back in once. Verify with:
+This builds the binary, installs the extension, systemd user unit, hicolor app icons and a
+desktop entry, copies a default config, and starts the service. The desktop entry uses
+`clipshot --show`, so clicking the app icon in the app grid or dash presents the history window
+(or starts the app with the window visible if the service is not running). On Wayland a
+**newly installed extension is only discovered at session start**: log out and back in once.
+Verify with:
 
 ```bash
 gnome-extensions info clipshot@izen.local
@@ -140,6 +143,9 @@ clipshot --doctor
 | Screenshot active window | `Shift+Print` |
 | Screenshot active monitor | `Alt+Print` |
 | OCR region | `Super+Shift+T` |
+
+The app-grid and dash icon is `org.clipshot.App`; clicking it runs `clipshot --show` and
+presents the same window. The icon sources are in `assets/`.
 
 All three GNOME screenshot shortcuts are cleared: `Print` (screenshot UI), `Shift+Print` (full
 screenshot) and `Alt+Print` (window screenshot). Restoring them will take those keys back from
@@ -202,6 +208,7 @@ matches appear first, then the hybrid embedding ranking updates the list when it
 - `docs/VERIFY.md` — stage-by-stage manual verification.
 - `docs/SECURITY.md` — secrets, permissions and failure modes.
 - `models/README.md` — model files, sizes, hashes and provenance.
+- `assets/README.md` — icon sources and the installed square icon variants.
 
 ## Scope
 

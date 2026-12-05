@@ -7,6 +7,8 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 EXT_DIR="$DATA_HOME/gnome-shell/extensions/clipshot@izen.local"
 BIN_DIR="$HOME/.local/bin"
 UNIT_DIR="$CONFIG_HOME/systemd/user"
+ICON_DIR="$DATA_HOME/icons/hicolor"
+APP_DIR="$DATA_HOME/applications"
 
 echo "repo: $ROOT"
 
@@ -24,6 +26,22 @@ echo "build   release binary with GUI"
 (cd "$ROOT" && cargo build --release --features gui)
 
 install -Dm755 "$ROOT/target/release/clipshot" "$BIN_DIR/clipshot"
+
+echo "install icons and desktop entry"
+install -d "$ICON_DIR/scalable/apps" "$ICON_DIR/256x256/apps" "$APP_DIR"
+install -m644 "$ROOT/assets/org.clipshot.App.svg" \
+  "$ICON_DIR/scalable/apps/org.clipshot.App.svg"
+install -m644 "$ROOT/assets/org.clipshot.App.png" \
+  "$ICON_DIR/256x256/apps/org.clipshot.App.png"
+sed "s|@BIN@|$BIN_DIR/clipshot|g" "$ROOT/packaging/org.clipshot.App.desktop.in" \
+  > "$APP_DIR/org.clipshot.App.desktop"
+chmod 644 "$APP_DIR/org.clipshot.App.desktop"
+if command -v update-desktop-database >/dev/null; then
+  update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null; then
+  gtk-update-icon-cache -f -t "$ICON_DIR" >/dev/null 2>&1 || true
+fi
 
 echo "install extension"
 rm -rf "$EXT_DIR"
@@ -60,6 +78,9 @@ cat <<EOF
 
 Installed:
   binary     $BIN_DIR/clipshot
+  icon       $ICON_DIR/scalable/apps/org.clipshot.App.svg
+  icon       $ICON_DIR/256x256/apps/org.clipshot.App.png
+  desktop    $APP_DIR/org.clipshot.App.desktop
   extension  $EXT_DIR
   service    $UNIT_DIR/clipshot.service
 

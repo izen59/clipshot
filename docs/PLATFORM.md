@@ -122,6 +122,25 @@ GNOME only scans extension directories at session start. A newly installed exten
 For quick API experiments without reinstalling, use Looking Glass (`Alt+F2`, `lg`) or a nested
 shell. Do not implement hot-reload machinery in the product.
 
+## App identity, icons and desktop entry
+
+Verified through the extension's `Debug` method while the history window is focused:
+
+| Identity | Value |
+|---|---|
+| GTK application ID / Wayland app_id | `org.clipshot.App` |
+| Focus window WM_CLASS | `org.clipshot.App` |
+| Desktop file | `~/.local/share/applications/org.clipshot.App.desktop` |
+| Icon theme name | `org.clipshot.App` |
+| Scalable icon | `~/.local/share/icons/hicolor/scalable/apps/org.clipshot.App.svg` |
+| Raster icon | `~/.local/share/icons/hicolor/256x256/apps/org.clipshot.App.png` |
+
+GNOME associates the running window with the desktop file by that name/ID. On this machine the
+icon theme picks the SVG for sizes up to 128 and the 256 PNG above that. `clipshot --show`
+calls `ShowHistory` on the resident app over D-Bus; the desktop entry uses it. The installed
+icons are square variants derived from the owner's line art in `assets/`; a dark rounded-square
+background keeps the white lines visible on light surfaces.
+
 ## Nested development shell
 
 `gnome-shell --devkit --wayland` is the gjs.guide workflow on GNOME 49+, but Ubuntu 26.04 does

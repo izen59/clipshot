@@ -35,8 +35,41 @@ fn main() -> Result<()> {
             Ok(())
         }
         Args::Backfill => backfill(paths),
+        Args::Show => show_or_run(paths),
         Args::Run { hidden } => run(paths, hidden),
     }
+}
+
+/// Open the history window. If the resident service is already running, ask it
+/// over D-Bus; otherwise start normally with the window visible.
+fn show_or_run(paths: Paths) -> Result<()> {
+    if show_running().is_ok() {
+        return Ok(());
+    }
+    run(paths, false)
+}
+
+fn show_running() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("creating activation runtime")?;
+
+    runtime.block_on(async {
+        let connection = zbus::connection::Builder::session()?
+            .method_timeout(std::time::Duration::from_secs(2))
+            .build()
+            .await?;
+        let proxy = zbus::Proxy::new(
+            &connection,
+            clipshot::APP_ID,
+            clipshot::APP_PATH,
+            clipshot::APP_IFACE,
+        )
+        .await?;
+        let _: () = proxy.call("ShowHistory", &()).await?;
+        Ok(())
+    })
 }
 
 fn run(paths: Paths, start_hidden: bool) -> Result<()> {
@@ -85,6 +118,7 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
 #[derive(Debug)]
 enum Args {
     Run { hidden: bool },
+    Show,
     Doctor,
     Backfill,
     Version,
@@ -94,6 +128,7 @@ enum Args {
 impl Args {
     fn parse() -> Result<Self> {
         let mut hidden = false;
+        let mut show = false;
         let mut doctor = false;
         let mut backfill = false;
         let mut version = false;
@@ -102,6 +137,7 @@ impl Args {
         for arg in env::args().skip(1) {
             match arg.as_str() {
                 "--hidden" => hidden = true,
+                "--show" => show = true,
                 "--doctor" => doctor = true,
                 "--backfill" => backfill = true,
                 "--version" | "-V" => version = true,
@@ -118,6 +154,8 @@ impl Args {
             Ok(Self::Doctor)
         } else if backfill {
             Ok(Self::Backfill)
+        } else if show {
+            Ok(Self::Show)
         } else {
             Ok(Self::Run { hidden })
         }
@@ -130,6 +168,7 @@ fn print_help() {
          Usage: clipshot [OPTIONS]\n\n\
          Options:\n\
            --hidden      Start resident without presenting the window\n\
+           --show        Show the history window, starting the app if needed\n\
            --doctor      Print detected versions, models and runtime status\n\
            --backfill    Backfill embeddings for existing rows\n\
            --version     Print version\n\

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=clipshot
+GenericName=Clipboard Manager
+Comment=Clipboard history, screenshots, OCR and semantic search
+Exec=@BIN@ --show
+TryExec=@BIN@
+Icon=org.clipshot.App
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;history;screenshot;ocr;search;
+StartupNotify=false
+StartupWMClass=org.clipshot.App

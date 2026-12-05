@@ -33,6 +33,22 @@ Then:
 `--doctor` must print GTK/libadwaita versions, GNOME Shell 50.1, OCR model presence, embedder
 presence, extension presence and the DB path.
 
+### App icon and desktop entry
+
+```bash
+./scripts/install.sh
+test -f ~/.local/share/icons/hicolor/scalable/apps/org.clipshot.App.svg
+test -f ~/.local/share/icons/hicolor/256x256/apps/org.clipshot.App.png
+desktop-file-validate ~/.local/share/applications/org.clipshot.App.desktop
+clipshot --show
+```
+
+Expected: the desktop file validates, `org.clipshot.App` resolves in the icon theme,
+`clipshot --show` presents the window without starting a second service, and the dash shows
+the dark rounded clipboard icon. While the window is focused,
+`gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell
+--method org.clipshot.Shell.Debug` reports `"focus":"org.clipshot.App"`.
+
 ## 2. Skeleton and extension acceptance
 
 Terminal A:

@@ -262,3 +262,25 @@ minimum-display hack is needed. A failed or interrupted item remains `Not indexe
 pretending to be searchable. Status in the map is process-local by design; the database flag
 survives restarts and is what the list uses when it is rebuilt. A later copy or `--backfill`
 can retry indexing.
+
+## ADR-019 — App icon, desktop entry and `--show` activation
+
+**Context:** GNOME associates a running window's dash icon with a desktop file. clipshot is a
+resident systemd service started hidden, so without a desktop entry the app identity is not
+visible in the dash/app grid, and clicking an icon could do nothing. The owner supplied a white
+line-art logo as PNG and SVG.
+
+**Decision:** Install the app as `org.clipshot.App` everywhere: GTK application ID, window icon
+name, desktop file `org.clipshot.App.desktop`, `StartupWMClass`, and icon theme name. Install
+`org.clipshot.App.svg` (scalable) and `256x256/apps/org.clipshot.App.png` into the user's
+hicolor theme. The installed icons are square variants derived from the owner's line art with
+a dark rounded-square background, because a transparent white line icon disappears on light
+surfaces. The desktop entry runs `clipshot --show`, which calls `ShowHistory` on the resident
+process over D-Bus and exits, or starts normally with the window visible if the service is not
+running.
+
+**Consequences:** The dash, app grid and window use one stable identity. Clicking the app icon
+opens the same history window without a second resident process. The original assets stay in
+`assets/`; the installed squared/background variants are derived there and installed by
+`scripts/install.sh`. Renaming the app ID, icon name or desktop file requires updating all of
+them together.

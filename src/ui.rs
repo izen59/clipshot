@@ -210,6 +210,7 @@ pub fn build(
     start_hidden: bool,
 ) {
     install_css();
+    gtk::Window::set_default_icon_name(clipshot::APP_ID);
 
     let db = handle.db().clone();
     let window = adw::ApplicationWindow::builder()
@@ -218,6 +219,7 @@ pub fn build(
         .default_width(760)
         .default_height(600)
         .build();
+    window.set_icon_name(Some(clipshot::APP_ID));
     window.set_hide_on_close(true);
     window.set_size_request(560, 380);
 

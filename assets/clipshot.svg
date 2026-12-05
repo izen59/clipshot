@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1521" height="1800"
+     viewBox="0 0 1521 1800" fill="none" stroke="#ffffff" stroke-width="50"
+     stroke-linecap="round" stroke-linejoin="round">
+
+  <!-- board, interrupted at the clip -->
+  <path d="M521 375 H313 A90 90 0 0 0 223 465 V1512 A90 90 0 0 0 313 1602
+           H1208 A90 90 0 0 0 1298 1512 V465 A90 90 0 0 0 1208 375 H998"/>
+
+  <!-- clip -->
+  <path d="M576 435 H943 A30 30 0 0 0 973 405 V305 A30 30 0 0 0 943 275
+           H848 A90 90 0 0 0 671 275 H576 A30 30 0 0 0 546 305
+           V405 A30 30 0 0 0 576 435 Z"/>
+
+  <!-- capture frame -->
+  <path d="M457 495 H332 V624"/>
+  <path d="M1064 495 H1189 V624"/>
+  <path d="M332 1353 V1482 H457"/>
+  <path d="M1189 1353 V1482 H1064"/>
+
+  <!-- text -->
+  <path d="M390 793 H1129"/>
+  <path d="M390 976.5 H1129"/>
+  <path d="M390 1161 H896"/>
+</svg>

@@ -18,7 +18,9 @@ boundary**, not a frontend/backend pair.
 | `llama-server` | optional child | text/image embeddings; VLM later |
 
 The app is started by a `systemd --user` unit with `Restart=on-failure`. It is not
-D-Bus-activated; `zbus` owns `org.clipshot.App` and a second instance exits.
+D-Bus-activated; `zbus` owns `org.clipshot.App`. A second plain instance exits; `clipshot
+--show` calls the resident app's `ShowHistory` over D-Bus and exits, or starts normally with
+the window visible if the service is down.
 
 `GtkApplication` runs with `NON_UNIQUE` because zbus owns the app's bus name. A single
 `AppHandle` holds an unbounded command channel to the GTK main loop, the DB handle and the
@@ -253,7 +255,13 @@ image at all.
   health-checked, and killed on a graceful exit. A SIGTERM can orphan the child; the next
   embedding request starts a fresh server. There is no idle unload or backoff yet. VLM would be
   a second, lazy child later.
-- The app starts hidden under systemd (`--hidden`) and only presents on demand.
+- The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
+  --show` (and the desktop entry) activates the resident instance through `ShowHistory`.
+- The GTK application ID, window icon name, desktop file and Wayland WM class are all
+  `org.clipshot.App`. `scripts/install.sh` installs `org.clipshot.App.svg` (scalable) and
+  `256x256/apps/org.clipshot.App.png` into the user's hicolor theme, plus
+  `org.clipshot.App.desktop`. The source line art lives in `assets/`; the installed icon adds
+  a dark rounded-square background so it reads on light surfaces.
 
 ## Fail-soft matrix
 
