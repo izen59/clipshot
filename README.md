@@ -134,10 +134,12 @@ clipshot --doctor
 |---|---|
 | Clipboard history | `Super+Shift+V` |
 | Screenshot region | `Super+Shift+S` |
-| Screenshot active window | `Super+Shift+W` |
-| Screenshot full screen | `Super+Shift+F` |
-| Screenshot active monitor | `Super+Shift+M` |
-| OCR region | `Super+Shift+O` |
+| Screenshot active window | `Shift+Print` |
+| Screenshot active monitor | `Ctrl+Print` |
+| OCR region | `Super+Shift+T` |
+
+GNOME's built-in `Shift+Print` screenshot shortcut is cleared so clipshot can use it. GNOME's
+`Print` (screenshot UI) and `Alt+Print` (window) shortcuts are left untouched.
 
 The panel icon exposes the same actions. Screenshot actions only save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.
@@ -145,7 +147,8 @@ The clipboard manager sees the new clipboard owner, pulls the image, keeps its o
 byte-for-byte copy under `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (original format), and
 creates the history entry. This applies to any copied image, not just clipshot screenshots.
 Screenshots are therefore stored twice — once in Pictures, once in the manager — which is
-intentional: the manager is self-contained and unaffected by moving or deleting the Pictures file. Images are OCR'd for search indexing only — the history
+intentional: the manager is self-contained and unaffected by moving or deleting the Pictures
+file. Images are OCR'd for search indexing only — the history
 window shows `[image]`, never the OCR text — and are embedded for visual search. OCR region copies
 the extracted text and creates a text-only entry; it never saves the image. Unpinned image history
 is capped at 500 entries / 2 GiB and aged out oldest-first. Shortcuts are in

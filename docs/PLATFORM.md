@@ -99,8 +99,11 @@ Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
   Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, handler);
 ```
 
-Default shortcuts are free on this install: `Super+Shift+S/W/F/M/V`. `Super+V` is already the
-message tray. GNOME's `Print` and `Shift+Print` are left untouched.
+Default shortcuts: `Super+Shift+S` (region), `Shift+Print` (window), `Ctrl+Print` (monitor),
+`Super+Shift+T` (OCR), `Super+Shift+V` (history). `Super+V` is already the message tray.
+GNOME's built-in `screenshot` action was `Shift+Print`; it is cleared with
+`gsettings set org.gnome.shell.keybindings screenshot "[]"` so the extension can bind
+`Shift+Print`. GNOME's `Print` (screenshot UI) and `Alt+Print` (window) remain.
 
 ## Extension lifecycle
 

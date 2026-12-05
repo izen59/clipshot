@@ -172,6 +172,16 @@ Models:
 
 Expected: three OCR files verified; sizes 9,880,512 / 21,159,378 / 74,947.
 
+Extension menu/shortcut checks:
+
+```bash
+gsettings get org.gnome.shell.keybindings screenshot
+# expected: @as [] (GNOME's Shift+Print cleared for clipshot)
+```
+
+The right-click menu should show only Screenshot region, Screenshot window, Screenshot monitor,
+OCR region, then History, Pause and Quit. There is no full-screen item and no W/F/M/O shortcut.
+
 Capture checks:
 
 1. Screenshot region: `Super+Shift+S`, drag around a paragraph.
@@ -187,14 +197,15 @@ Capture checks:
    - focus returns to the app you were in.
 2. Non-screenshot image: copy an image in Firefox/Nautilus. A manager row appears with no
    Pictures file, and its full-resolution copy is under `~/.local/share/clipshot/images`.
-3. OCR region: `Super+Shift+O`, drag around a paragraph.
+3. OCR region: `Super+Shift+T`, drag around a paragraph.
    - the clipboard contains the text;
    - a text-only history row is created;
    - no image file and no thumbnail are added.
-4. Screenshot window: focus a text window, `Super+Shift+W`; the saved PNG is the window, not
+4. Screenshot window: focus a text window, `Shift+Print`; the saved PNG is the window, not
    the desktop; the thumbnail/preview matches.
-5. Screenshot screen/monitor: `Super+Shift+F` / `M`; saved PNG matches the chosen scope.
-6. Disable the extension, restart the app, try region capture.
+5. Screenshot monitor: `Ctrl+Print`; the saved PNG matches the current monitor.
+6. History: `Super+Shift+V` opens the manager.
+7. Disable the extension, restart the app, try region capture.
 
 After changing `extension.js`, log out/in once: Wayland caches extension modules. Until then
 `SetClipboardImage` from the old module suppresses `owner-changed`, so screenshots are saved and

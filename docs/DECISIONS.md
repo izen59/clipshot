@@ -181,12 +181,12 @@ still possible, so the product must never log contents. See `docs/SECURITY.md`.
 wants three distinct tools: screenshot, OCR, clipboard manager. History must be a consequence of
 copying, not of the screenshot tool writing the database.
 
-**Decision:** Screenshot actions (`Super+Shift+S/W/F/M`) only save a PNG to
-`$XDG_PICTURES_DIR/clipshot` and copy image/png to the clipboard. The extension reports the
+**Decision:** Screenshot actions (`Super+Shift+S`, `Shift+Print`, `Ctrl+Print`) only save a PNG
+to `$XDG_PICTURES_DIR/clipshot` and copy image/png to the clipboard. The extension reports the
 clipboard change and the clipboard manager ingests it like any other copied image: manager-owned
 full-resolution copy, thumbnail, hidden OCR text, image vector, history row. OCR is a single
-region action (`Super+Shift+O`) that copies text and creates a text-only item without saving an
-image.
+region action (`Super+Shift+T`) that copies text and creates a text-only item without saving an
+image. Full-screen capture remains a D-Bus method but has no menu entry or hotkey.
 
 **Consequences:** The screenshot tool cannot create history if the manager is paused, if the
 clipboard copy fails, or if the extension is not loaded. The manager sees any application's

@@ -29,7 +29,6 @@ const KEYBINDINGS = [
   'history-hotkey',
   'capture-region-hotkey',
   'capture-window-hotkey',
-  'capture-screen-hotkey',
   'capture-monitor-hotkey',
   'ocr-region-hotkey',
 ];
@@ -671,7 +670,6 @@ class ClipshotIndicator extends PanelMenu.Button {
   _buildMenu() {
     this._addItem(_('Screenshot region'), () => this._capture('Capture'));
     this._addItem(_('Screenshot window'), () => this._capture('CaptureWindow'));
-    this._addItem(_('Screenshot screen'), () => this._capture('CaptureScreen'));
     this._addItem(_('Screenshot monitor'), () => this._capture('CaptureMonitor'));
     this._addItem(_('OCR region'), () => this._ocr());
 
@@ -750,7 +748,6 @@ class ClipshotIndicator extends PanelMenu.Button {
     add('history-hotkey', () => this._showHistory());
     add('capture-region-hotkey', () => this._capture('Capture'));
     add('capture-window-hotkey', () => this._capture('CaptureWindow'));
-    add('capture-screen-hotkey', () => this._capture('CaptureScreen'));
     add('capture-monitor-hotkey', () => this._capture('CaptureMonitor'));
     add('ocr-region-hotkey', () => this._ocr());
 

@@ -10,19 +10,15 @@
       <summary>Capture a screen region</summary>
     </key>
     <key name="capture-window-hotkey" type="as">
-      <default>['&lt;Super&gt;&lt;Shift&gt;w']</default>
+      <default>['&lt;Shift&gt;Print']</default>
       <summary>Capture the active window</summary>
     </key>
-    <key name="capture-screen-hotkey" type="as">
-      <default>['&lt;Super&gt;&lt;Shift&gt;f']</default>
-      <summary>Capture the full screen</summary>
-    </key>
     <key name="capture-monitor-hotkey" type="as">
-      <default>['&lt;Super&gt;&lt;Shift&gt;m']</default>
+      <default>['&lt;Ctrl&gt;Print']</default>
       <summary>Capture the active monitor</summary>
     </key>
     <key name="ocr-region-hotkey" type="as">
-      <default>['&lt;Super&gt;&lt;Shift&gt;o']</default>
+      <default>['&lt;Super&gt;&lt;Shift&gt;t']</default>
       <summary>OCR a selected screen region</summary>
     </key>
     <key name="include-window-frame" type="b">
@@ -31,7 +27,7 @@
     </key>
     <key name="include-cursor" type="b">
       <default>false</default>
-      <summary>Include the pointer in full screen and window captures</summary>
+      <summary>Include the pointer in window and monitor captures</summary>
     </key>
     <key name="paste-shortcut" type="s">
       <default>'shift+insert'</default>
