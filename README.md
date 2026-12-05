@@ -138,8 +138,14 @@ clipshot --doctor
 | Screenshot active monitor | `Alt+Print` |
 | OCR region | `Super+Shift+T` |
 
-GNOME's built-in `Shift+Print` (full screenshot) and `Alt+Print` (window screenshot) shortcuts
-are cleared so clipshot can use them. GNOME's `Print` (screenshot UI) remains.
+All three GNOME screenshot shortcuts are cleared: `Print` (screenshot UI), `Shift+Print` (full
+screenshot) and `Alt+Print` (window screenshot). Restore them with:
+
+```bash
+gsettings reset org.gnome.shell.keybindings show-screenshot-ui
+gsettings reset org.gnome.shell.keybindings screenshot
+gsettings reset org.gnome.shell.keybindings screenshot-window
+```
 
 The panel icon exposes the same actions. Screenshot actions only save a PNG to
 `$XDG_PICTURES_DIR/clipshot` (default `~/Pictures/clipshot`) and put the image on the clipboard.

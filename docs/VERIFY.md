@@ -175,9 +175,10 @@ Expected: three OCR files verified; sizes 9,880,512 / 21,159,378 / 74,947.
 Extension menu/shortcut checks:
 
 ```bash
+gsettings get org.gnome.shell.keybindings show-screenshot-ui
 gsettings get org.gnome.shell.keybindings screenshot
 gsettings get org.gnome.shell.keybindings screenshot-window
-# expected: @as [] for both (GNOME's Shift+Print and Alt+Print cleared for clipshot)
+# expected: @as [] for all three (Print, Shift+Print and Alt+Print unbound)
 ```
 
 The right-click menu should show only Screenshot region, Screenshot window, Screenshot monitor,
