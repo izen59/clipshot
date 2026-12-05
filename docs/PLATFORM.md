@@ -134,12 +134,14 @@ Verified through the extension's `Debug` method while the history window is focu
 | Icon theme name | `org.clipshot.App` |
 | Scalable icon | `~/.local/share/icons/hicolor/scalable/apps/org.clipshot.App.svg` |
 | Raster icon | `~/.local/share/icons/hicolor/256x256/apps/org.clipshot.App.png` |
+| Symbolic panel icon | `~/.local/share/icons/hicolor/symbolic/apps/org.clipshot.App-symbolic.svg` |
 
 GNOME associates the running window with the desktop file by that name/ID. On this machine the
 icon theme picks the SVG for sizes up to 128 and the 256 PNG above that. `clipshot --show`
 calls `ShowHistory` on the resident app over D-Bus; the desktop entry uses it. The installed
 icons are square variants derived from the owner's line art in `assets/`; a dark rounded-square
-background keeps the white lines visible on light surfaces.
+background keeps the white lines visible on light surfaces. The panel button uses
+`org.clipshot.App-symbolic`; the dock and app grid use the full-color icons.
 
 ## Nested development shell
 

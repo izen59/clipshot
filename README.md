@@ -145,7 +145,8 @@ clipshot --doctor
 | OCR region | `Super+Shift+T` |
 
 The app-grid and dash icon is `org.clipshot.App`; clicking it runs `clipshot --show` and
-presents the same window. The icon sources are in `assets/`.
+presents the same window. The panel button uses the symbolic clipboard icon. The icon sources
+are in `assets/`.
 
 All three GNOME screenshot shortcuts are cleared: `Print` (screenshot UI), `Shift+Print` (full
 screenshot) and `Alt+Print` (window screenshot). Restoring them will take those keys back from

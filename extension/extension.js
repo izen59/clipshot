@@ -806,7 +806,7 @@ class ClipshotIndicator extends PanelMenu.Button {
     this._keybindingsEnabled = false;
 
     const icon = new St.Icon({
-      icon_name: 'edit-copy-symbolic',
+      icon_name: 'org.clipshot.App-symbolic',
       style_class: 'system-status-icon clipshot-panel-icon',
     });
     this.add_child(icon);
