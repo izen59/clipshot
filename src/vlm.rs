@@ -6,16 +6,18 @@
 //! database tables and are fused into search as extra ranked lists.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use crate::infer::{base64, find_llama_server, free_port, gpu_present, ServerStatus};
+use crate::infer::{
+    await_health, base64, find_llama_server, free_port, gpu_present, spawn_with_log, LlamaChild,
+    ManagedServer, ServerStatus,
+};
 use crate::paths::Paths;
 
 pub const CAPTION_MODEL: &str = "VisionPsy2-850M-q5_k_m-imat";
@@ -103,16 +105,11 @@ pub fn mime_for_path(path: &Path) -> &'static str {
 pub struct Vlm {
     paths: Paths,
     client: reqwest::Client,
-    server: Mutex<Option<Server>>,
+    server: ManagedServer,
     request: Mutex<()>,
     idle_minutes: AtomicU64,
     last_activity: StdMutex<Instant>,
     active_requests: AtomicUsize,
-}
-
-struct Server {
-    child: Child,
-    port: u16,
 }
 
 /// Keeps an in-flight request visible to the idle monitor and refreshes the
@@ -137,7 +134,7 @@ impl Vlm {
         Self {
             paths,
             client,
-            server: Mutex::new(None),
+            server: ManagedServer::new(),
             request: Mutex::new(()),
             idle_minutes: AtomicU64::new(3),
             last_activity: StdMutex::new(Instant::now()),
@@ -176,17 +173,14 @@ impl Vlm {
             return false;
         }
 
-        let mut guard = self.server.lock().await;
-        if self.active_requests.load(Ordering::SeqCst) > 0 {
-            return false;
+        let stopped = self
+            .server
+            .stop_guarded(|| self.active_requests.load(Ordering::SeqCst) > 0)
+            .await;
+        if stopped {
+            eprintln!("clipshot: VLM server slept after {minutes} idle minute(s)");
         }
-        let Some(mut server) = guard.take() else {
-            return false;
-        };
-        let _ = server.child.start_kill();
-        let _ = server.child.wait().await;
-        eprintln!("clipshot: VLM server slept after {minutes} idle minute(s)");
-        true
+        stopped
     }
 
     pub async fn run(&self, action: ImageAction, bytes: &[u8], mime: &str) -> Result<String> {
@@ -266,202 +260,100 @@ impl Vlm {
     }
 
     async fn ensure_server(&self) -> Result<u16> {
-        let mut guard = self.server.lock().await;
-
-        if let Some(server) = guard.as_mut() {
-            if server.child.try_wait()?.is_none() {
-                return Ok(server.port);
-            }
-            // The child died; drop it and start a fresh one below.
-            *guard = None;
-        }
-
-        let server = Server::start(&self.paths).await?;
-        let port = server.port;
-        *guard = Some(server);
-        Ok(port)
+        self.server.ensure(start_server(&self.paths)).await
     }
 
     /// Snapshot of the child process without starting it.
     pub async fn server_status(&self) -> ServerStatus {
-        let mut guard = self.server.lock().await;
-        if let Some(server) = guard.as_mut() {
-            match server.child.try_wait() {
-                Ok(None) => {
-                    return ServerStatus {
-                        running: true,
-                        pid: server.child.id(),
-                        port: Some(server.port),
-                        healthy: None,
-                        gpu: gpu_present(),
-                    };
-                }
-                Ok(Some(_)) => {}
-                Err(error) => eprintln!("clipshot: VLM server status failed: {error}"),
-            }
-            *guard = None;
-        }
-
-        ServerStatus {
-            running: false,
-            pid: None,
-            port: None,
-            healthy: None,
-            gpu: gpu_present(),
-        }
+        self.server.status().await
     }
 
     pub async fn health(&self) -> Result<ServerStatus> {
-        let mut status = self.server_status().await;
-        let Some(port) = status.port else {
-            return Ok(status);
-        };
-
-        let url = format!("http://127.0.0.1:{port}/health");
-        match tokio::time::timeout(Duration::from_secs(2), self.client.get(&url).send()).await {
-            Ok(Ok(response)) => status.healthy = Some(response.status().is_success()),
-            Ok(Err(error)) => {
-                eprintln!("clipshot: VLM health request failed: {error}");
-                status.healthy = Some(false);
-            }
-            Err(_) => {
-                eprintln!("clipshot: VLM health check timed out");
-                status.healthy = Some(false);
-            }
-        }
-        Ok(status)
+        self.server.health(&self.client).await
     }
 
     /// Stop and start a fresh child. Doubles as "start" when stopped.
     pub async fn restart(&self) -> Result<ServerStatus> {
-        let mut guard = self.server.lock().await;
-        if let Some(mut server) = guard.take() {
-            let _ = server.child.start_kill();
-            let _ = server.child.wait().await;
-        }
-
-        let server = Server::start(&self.paths).await?;
-        let status = ServerStatus {
-            running: true,
-            pid: server.child.id(),
-            port: Some(server.port),
-            healthy: Some(true),
-            gpu: gpu_present(),
-        };
-        *guard = Some(server);
+        let status = self.server.restart(start_server(&self.paths)).await?;
         self.touch();
         Ok(status)
     }
 
     /// Stop the child to release RAM/VRAM. The next request starts a new one.
     pub async fn stop(&self) -> bool {
-        let mut guard = self.server.lock().await;
-        let Some(mut server) = guard.take() else {
-            return false;
-        };
-        let _ = server.child.start_kill();
-        let _ = server.child.wait().await;
-        true
+        self.server.stop().await
     }
 }
 
-impl Server {
-    async fn start(paths: &Paths) -> Result<Self> {
-        let binary = find_llama_server(paths)
-            .context("llama-server not found; run scripts/fetch-llama.sh")?;
-        let model = paths.vlm();
-        let mmproj = paths.vlm_mmproj();
-        if !model.is_file() {
-            bail!(
-                "VLM model missing: {} (run scripts/fetch-models.sh --vlm)",
-                model.display()
-            );
-        }
-        if !mmproj.is_file() {
-            bail!(
-                "VLM projector missing: {} (run scripts/fetch-models.sh --vlm)",
-                mmproj.display()
-            );
-        }
-
-        std::fs::create_dir_all(&paths.data_dir)?;
-        let port = free_port()?;
-        let log_path = paths.data_dir.join("llama-vlm.log");
-        let log = std::fs::File::create(&log_path).context("creating llama-server VLM log")?;
-        let log_err = log.try_clone()?;
-
-        let gpu = gpu_present();
-        eprintln!(
-            "clipshot: VLM server on {} (log: {})",
-            if gpu { "GPU (Vulkan)" } else { "CPU" },
-            log_path.display()
-        );
-
-        let mut command = Command::new(&binary);
-        command
-            .arg("-m")
-            .arg(&model)
-            .arg("--mmproj")
-            .arg(&mmproj)
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--ctx-size",
-                "16384",
-                "--batch-size",
-                "2048",
-                "--ubatch-size",
-                "2048",
-                "-ngl",
-                if gpu { "all" } else { "0" },
-                "--threads",
-                "4",
-                "--no-webui",
-                "--jinja",
-                "--chat-template-kwargs",
-                r#"{"enable_thinking":false}"#,
-                "--image-min-tokens",
-                "64",
-                "--image-max-tokens",
-                "8192",
-            ]);
-
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err))
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("spawning {}", binary.display()))?;
-
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
-        let health = format!("http://127.0.0.1:{port}/health");
-
-        for _ in 0..1200 {
-            if let Some(status) = child.try_wait()? {
-                bail!(
-                    "VLM server exited during startup ({status}); see {}",
-                    log_path.display()
-                );
-            }
-            if let Ok(response) = client.get(&health).send().await {
-                if response.status().is_success() {
-                    return Ok(Self { child, port });
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-
-        let _ = child.start_kill();
+async fn start_server(paths: &Paths) -> Result<LlamaChild> {
+    let binary =
+        find_llama_server(paths).context("llama-server not found; run scripts/fetch-llama.sh")?;
+    let model = paths.vlm();
+    let mmproj = paths.vlm_mmproj();
+    if !model.is_file() {
         bail!(
-            "VLM server did not become healthy in 120 seconds; see {}",
-            log_path.display()
+            "VLM model missing: {} (run scripts/fetch-models.sh --vlm)",
+            model.display()
         );
     }
+    if !mmproj.is_file() {
+        bail!(
+            "VLM projector missing: {} (run scripts/fetch-models.sh --vlm)",
+            mmproj.display()
+        );
+    }
+
+    std::fs::create_dir_all(&paths.data_dir)?;
+    let port = free_port()?;
+    let log_path = paths.data_dir.join("llama-vlm.log");
+
+    let gpu = gpu_present();
+    eprintln!(
+        "clipshot: VLM server on {} (log: {})",
+        if gpu { "GPU (Vulkan)" } else { "CPU" },
+        log_path.display()
+    );
+
+    let mut command = Command::new(&binary);
+    command
+        .arg("-m")
+        .arg(&model)
+        .arg("--mmproj")
+        .arg(&mmproj)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--ctx-size",
+            "16384",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "2048",
+            "-ngl",
+            if gpu { "all" } else { "0" },
+            "--threads",
+            "4",
+            "--no-webui",
+            "--jinja",
+            "--chat-template-kwargs",
+            r#"{"enable_thinking":false}"#,
+            "--image-min-tokens",
+            "64",
+            "--image-max-tokens",
+            "8192",
+        ]);
+
+    let child = spawn_with_log(&mut command, &log_path, &binary)?;
+    await_health(
+        child,
+        port,
+        1200,
+        "VLM server did not become healthy in 120 seconds",
+        &log_path,
+    )
+    .await
 }
 
 /// Remove one wrapping Markdown fence and a short "Here is ...:" preamble that
@@ -558,11 +450,13 @@ fn truncate_at_word(text: &str, max_chars: usize) -> String {
         return text.to_owned();
     }
     let mut out = String::new();
+    let mut used = 0usize;
     for (count, word) in text.split_whitespace().enumerate() {
+        let word_chars = word.chars().count();
         let next = if count == 0 {
-            word.chars().count()
+            word_chars
         } else {
-            out.chars().count() + 1 + word.chars().count()
+            used + 1 + word_chars
         };
         if next > max_chars {
             break;
@@ -571,6 +465,7 @@ fn truncate_at_word(text: &str, max_chars: usize) -> String {
             out.push(' ');
         }
         out.push_str(word);
+        used = next;
     }
     if out.is_empty() {
         text.chars().take(max_chars).collect()

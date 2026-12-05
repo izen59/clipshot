@@ -1,5 +1,6 @@
+use std::future::Future;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex as StdMutex;
@@ -20,6 +21,218 @@ pub struct ServerStatus {
     pub port: Option<u16>,
     pub healthy: Option<bool>,
     pub gpu: bool,
+}
+
+/// Shared lifecycle for the embedding and VLM `llama-server` children.
+///
+/// Both models need the same rules: start lazily, restart a dead child, expose
+/// a health-checked status, and stop without leaving a zombie. Keeping that in
+/// one place makes the two callers small and consistent.
+pub(crate) struct ManagedServer {
+    slot: Mutex<Option<LlamaChild>>,
+}
+
+pub(crate) struct LlamaChild {
+    child: Child,
+    port: u16,
+}
+
+impl ManagedServer {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slot: Mutex::const_new(None),
+        }
+    }
+
+    /// Return the live child's port, starting one with `start` if needed.
+    /// The start future is only polled while the slot is empty.
+    pub(crate) async fn ensure<F>(&self, start: F) -> Result<u16>
+    where
+        F: Future<Output = Result<LlamaChild>>,
+    {
+        let mut guard = self.slot.lock().await;
+        if let Some(server) = guard.as_mut() {
+            if server.child.try_wait()?.is_none() {
+                return Ok(server.port);
+            }
+            // The child died; drop it and start a fresh one below.
+            *guard = None;
+        }
+
+        let server = start.await?;
+        let port = server.port;
+        *guard = Some(server);
+        Ok(port)
+    }
+
+    /// Snapshot of the child process without starting it.
+    pub(crate) async fn status(&self) -> ServerStatus {
+        let mut guard = self.slot.lock().await;
+        if let Some(server) = guard.as_mut() {
+            match server.child.try_wait() {
+                Ok(None) => {
+                    return ServerStatus {
+                        running: true,
+                        pid: server.child.id(),
+                        port: Some(server.port),
+                        healthy: None,
+                        gpu: gpu_present(),
+                    };
+                }
+                Ok(Some(_)) => {}
+                Err(error) => eprintln!("clipshot: llama-server status failed: {error}"),
+            }
+            *guard = None;
+        }
+
+        ServerStatus {
+            running: false,
+            pid: None,
+            port: None,
+            healthy: None,
+            gpu: gpu_present(),
+        }
+    }
+
+    /// Check the running server's `/health` endpoint. A stopped server is a
+    /// valid state, not an error; it starts on the next request.
+    pub(crate) async fn health(&self, client: &reqwest::Client) -> Result<ServerStatus> {
+        let mut status = self.status().await;
+        let Some(port) = status.port else {
+            return Ok(status);
+        };
+
+        let url = format!("http://127.0.0.1:{port}/health");
+        match tokio::time::timeout(Duration::from_secs(2), client.get(&url).send()).await {
+            Ok(Ok(response)) => status.healthy = Some(response.status().is_success()),
+            Ok(Err(error)) => {
+                eprintln!("clipshot: llama-server health request failed: {error}");
+                status.healthy = Some(false);
+            }
+            Err(_) => {
+                eprintln!("clipshot: llama-server health check timed out");
+                status.healthy = Some(false);
+            }
+        }
+        Ok(status)
+    }
+
+    /// Stop any current child and start a fresh one. Doubles as "start" when
+    /// the server is currently stopped.
+    pub(crate) async fn restart<F>(&self, start: F) -> Result<ServerStatus>
+    where
+        F: Future<Output = Result<LlamaChild>>,
+    {
+        let mut guard = self.slot.lock().await;
+        stop_child(guard.take()).await;
+
+        let server = start.await?;
+        let status = ServerStatus {
+            running: true,
+            pid: server.child.id(),
+            port: Some(server.port),
+            healthy: Some(true),
+            gpu: gpu_present(),
+        };
+        *guard = Some(server);
+        Ok(status)
+    }
+
+    /// Stop the child unless `should_keep` returns true while the slot is
+    /// locked. Used by the idle monitors so a request cannot slip in between
+    /// the idle check and the stop.
+    pub(crate) async fn stop_guarded(&self, should_keep: impl FnOnce() -> bool) -> bool {
+        let mut guard = self.slot.lock().await;
+        if should_keep() {
+            return false;
+        }
+        let was_running = guard.is_some();
+        stop_child(guard.take()).await;
+        was_running
+    }
+
+    /// Stop the child to release RAM/VRAM. The next request starts a new one.
+    pub(crate) async fn stop(&self) -> bool {
+        let mut guard = self.slot.lock().await;
+        stop_child(guard.take()).await.is_some()
+    }
+}
+
+async fn stop_child(server: Option<LlamaChild>) -> Option<LlamaChild> {
+    if let Some(mut server) = server {
+        let _ = server.child.start_kill();
+        let _ = server.child.wait().await;
+        Some(server)
+    } else {
+        None
+    }
+}
+
+/// Spawn a llama-server child with its log file wired to stdout/stderr.
+pub(crate) fn spawn_with_log(
+    command: &mut Command,
+    log_path: &Path,
+    program: &Path,
+) -> Result<Child> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(log_path)
+        .with_context(|| format!("creating {}", log_path.display()))?;
+    let _ = log.set_permissions(std::fs::Permissions::from_mode(0o600));
+    let log_err = log.try_clone()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("spawning {}", program.display()))
+}
+
+/// Poll `/health` until the child answers or exits/times out.
+pub(crate) async fn await_health(
+    mut child: Child,
+    port: u16,
+    attempts: u32,
+    timeout_message: &str,
+    log_path: &Path,
+) -> Result<LlamaChild> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(1))
+        .build()?;
+    let health = format!("http://127.0.0.1:{port}/health");
+    let deadline = Instant::now() + Duration::from_millis(u64::from(attempts) * 100);
+
+    loop {
+        if let Some(status) = child.try_wait()? {
+            bail!(
+                "llama-server exited during startup ({status}); see {}",
+                log_path.display()
+            );
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let request = client.get(&health).send();
+        if let Ok(Ok(response)) =
+            tokio::time::timeout(remaining.min(Duration::from_secs(1)), request).await
+        {
+            if response.status().is_success() {
+                return Ok(LlamaChild { child, port });
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    bail!("{timeout_message}; see {}", log_path.display())
 }
 
 pub fn document_input(text: &str) -> String {
@@ -87,15 +300,10 @@ fn is_executable(path: &std::path::Path) -> bool {
 pub struct Infer {
     paths: Paths,
     client: reqwest::Client,
-    server: Mutex<Option<Server>>,
+    server: ManagedServer,
     idle_minutes: AtomicU64,
     last_activity: StdMutex<Instant>,
     active_requests: AtomicUsize,
-}
-
-struct Server {
-    child: Child,
-    port: u16,
 }
 
 /// Keeps an in-flight embedding request visible to the idle monitor and
@@ -120,7 +328,7 @@ impl Infer {
         Self {
             paths,
             client,
-            server: Mutex::new(None),
+            server: ManagedServer::new(),
             idle_minutes: AtomicU64::new(10),
             last_activity: StdMutex::new(Instant::now()),
             active_requests: AtomicUsize::new(0),
@@ -159,17 +367,14 @@ impl Infer {
             return false;
         }
 
-        let mut guard = self.server.lock().await;
-        if self.active_requests.load(Ordering::SeqCst) > 0 {
-            return false;
+        let stopped = self
+            .server
+            .stop_guarded(|| self.active_requests.load(Ordering::SeqCst) > 0)
+            .await;
+        if stopped {
+            eprintln!("clipshot: embedding server slept after {minutes} idle minute(s)");
         }
-        let Some(mut server) = guard.take() else {
-            return false;
-        };
-        let _ = server.child.start_kill();
-        let _ = server.child.wait().await;
-        eprintln!("clipshot: embedding server slept after {minutes} idle minute(s)");
-        true
+        stopped
     }
 
     pub async fn embed_document(&self, text: &str) -> Result<Vec<f32>> {
@@ -239,191 +444,96 @@ impl Infer {
     }
 
     async fn ensure_server(&self) -> Result<u16> {
-        let mut guard = self.server.lock().await;
-
-        if let Some(server) = guard.as_mut() {
-            if server.child.try_wait()?.is_none() {
-                return Ok(server.port);
-            }
-            // The child died; drop it and start a fresh one below.
-            *guard = None;
-        }
-
-        let server = Server::start(&self.paths).await?;
-        let port = server.port;
-        *guard = Some(server);
-        Ok(port)
+        self.server.ensure(start_server(&self.paths)).await
     }
 
     /// Snapshot of the child process without starting it.
     pub async fn server_status(&self) -> ServerStatus {
-        let mut guard = self.server.lock().await;
-        if let Some(server) = guard.as_mut() {
-            match server.child.try_wait() {
-                Ok(None) => {
-                    return ServerStatus {
-                        running: true,
-                        pid: server.child.id(),
-                        port: Some(server.port),
-                        healthy: None,
-                        gpu: gpu_present(),
-                    };
-                }
-                Ok(Some(_)) => {}
-                Err(error) => eprintln!("clipshot: llama-server status failed: {error}"),
-            }
-            *guard = None;
-        }
-
-        ServerStatus {
-            running: false,
-            pid: None,
-            port: None,
-            healthy: None,
-            gpu: gpu_present(),
-        }
+        self.server.status().await
     }
 
     /// Check the running server's `/health` endpoint. A stopped server is a
     /// valid state, not an error; it starts on the next embedding request.
     pub async fn health(&self) -> Result<ServerStatus> {
-        let mut status = self.server_status().await;
-        let Some(port) = status.port else {
-            return Ok(status);
-        };
-
-        let url = format!("http://127.0.0.1:{port}/health");
-        match tokio::time::timeout(Duration::from_secs(2), self.client.get(&url).send()).await {
-            Ok(Ok(response)) => status.healthy = Some(response.status().is_success()),
-            Ok(Err(error)) => {
-                eprintln!("clipshot: llama-server health request failed: {error}");
-                status.healthy = Some(false);
-            }
-            Err(_) => {
-                eprintln!("clipshot: llama-server health check timed out");
-                status.healthy = Some(false);
-            }
-        }
-        Ok(status)
+        self.server.health(&self.client).await
     }
 
     /// Stop any current child and start a fresh one. This doubles as "start"
     /// when the server is currently stopped.
     pub async fn restart(&self) -> Result<ServerStatus> {
-        let mut guard = self.server.lock().await;
-        if let Some(mut server) = guard.take() {
-            let _ = server.child.start_kill();
-            let _ = server.child.wait().await;
-        }
-
-        let server = Server::start(&self.paths).await?;
-        let status = ServerStatus {
-            running: true,
-            pid: server.child.id(),
-            port: Some(server.port),
-            healthy: Some(true),
-            gpu: gpu_present(),
-        };
-        *guard = Some(server);
+        let status = self.server.restart(start_server(&self.paths)).await?;
         self.touch();
         Ok(status)
     }
 
     /// Stop the child to release RAM/VRAM. The next embedding starts a new one.
     pub async fn stop(&self) -> bool {
-        let mut guard = self.server.lock().await;
-        let Some(mut server) = guard.take() else {
-            return false;
-        };
-        let _ = server.child.start_kill();
-        let _ = server.child.wait().await;
-        true
+        self.server.stop().await
     }
 }
 
-impl Server {
-    async fn start(paths: &Paths) -> Result<Self> {
-        let binary = find_llama_server(paths)
-            .context("llama-server not found; run scripts/fetch-llama.sh")?;
-        let model = paths.embedder();
-        if !model.is_file() {
-            bail!("embedder model missing: {}", model.display());
-        }
-
-        let port = free_port()?;
-        let log = std::fs::File::create(paths.data_dir.join("llama-embed.log"))
-            .context("creating llama-server log")?;
-        let log_err = log.try_clone()?;
-
-        let gpu = gpu_present();
-        eprintln!(
-            "clipshot: embedding server on {}",
-            if gpu { "GPU (Vulkan)" } else { "CPU" }
-        );
-
-        let mut command = Command::new(&binary);
-        command.arg("-m").arg(&model).args([
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-            "--embeddings",
-            "--pooling",
-            "mean",
-            "--ctx-size",
-            "4096",
-            "--batch-size",
-            "4096",
-            "--ubatch-size",
-            "4096",
-            "-ngl",
-            if gpu { "all" } else { "0" },
-            "--threads",
-            "4",
-            "--no-webui",
-        ]);
-
-        // Unsloth's projector is the compatible one. The current official
-        // ggml-org "main" projector is a mislabeled qwen3vl_merger and must not
-        // be used. Disable its unused audio encoder (~328 MB) before loading;
-        // video has no separate encoder and uses the vision path.
-        let mmproj = paths.embedder_mmproj();
-        if mmproj.is_file() {
-            match crate::mmproj::disable_audio(&mmproj) {
-                Ok(true) => eprintln!("clipshot: disabled the unused audio encoder in the mmproj"),
-                Ok(false) => {}
-                Err(error) => eprintln!("clipshot: could not disable mmproj audio: {error}"),
-            }
-            command.arg("--mmproj").arg(&mmproj);
-        }
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err))
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("spawning {}", binary.display()))?;
-
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(1))
-            .build()?;
-        let health = format!("http://127.0.0.1:{port}/health");
-
-        for _ in 0..300 {
-            if let Some(status) = child.try_wait()? {
-                bail!("llama-server exited during startup ({status})");
-            }
-            if let Ok(response) = client.get(&health).send().await {
-                if response.status().is_success() {
-                    return Ok(Self { child, port });
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-
-        let _ = child.start_kill();
-        bail!("llama-server did not become healthy in 30 seconds");
+async fn start_server(paths: &Paths) -> Result<LlamaChild> {
+    let binary =
+        find_llama_server(paths).context("llama-server not found; run scripts/fetch-llama.sh")?;
+    let model = paths.embedder();
+    if !model.is_file() {
+        bail!("embedder model missing: {}", model.display());
     }
+
+    let port = free_port()?;
+    let log_path = paths.data_dir.join("llama-embed.log");
+
+    let gpu = gpu_present();
+    eprintln!(
+        "clipshot: embedding server on {}",
+        if gpu { "GPU (Vulkan)" } else { "CPU" }
+    );
+
+    let mut command = Command::new(&binary);
+    command.arg("-m").arg(&model).args([
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--embeddings",
+        "--pooling",
+        "mean",
+        "--ctx-size",
+        "4096",
+        "--batch-size",
+        "4096",
+        "--ubatch-size",
+        "4096",
+        "-ngl",
+        if gpu { "all" } else { "0" },
+        "--threads",
+        "4",
+        "--no-webui",
+    ]);
+
+    // Unsloth's projector is the compatible one. The current official
+    // ggml-org "main" projector is a mislabeled qwen3vl_merger and must not
+    // be used. Disable its unused audio encoder (~328 MB) before loading;
+    // video has no separate encoder and uses the vision path.
+    let mmproj = paths.embedder_mmproj();
+    if mmproj.is_file() {
+        match crate::mmproj::disable_audio(&mmproj) {
+            Ok(true) => eprintln!("clipshot: disabled the unused audio encoder in the mmproj"),
+            Ok(false) => {}
+            Err(error) => eprintln!("clipshot: could not disable mmproj audio: {error}"),
+        }
+        command.arg("--mmproj").arg(&mmproj);
+    }
+
+    let child = spawn_with_log(&mut command, &log_path, &binary)?;
+    await_health(
+        child,
+        port,
+        300,
+        "llama-server did not become healthy in 30 seconds",
+        &log_path,
+    )
+    .await
 }
 
 pub(crate) fn base64(data: &[u8]) -> String {

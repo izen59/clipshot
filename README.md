@@ -203,9 +203,9 @@ and aged out oldest-first. Shortcuts are in
 ## Clipboard manager
 
 `Super+Shift+V` presents the manager. The search field searches text and image contents; FTS
-matches appear first, then the hybrid embedding ranking updates the list when it is ready. When
-**Search descriptions** is enabled, generated image descriptions add keyword and semantic ranks
-at lower weight; they never replace OCR or image vectors.
+matches appear first, then the hybrid embedding ranking updates the list after a short pause
+in typing. When **Search descriptions** is enabled, generated image descriptions add keyword and
+semantic ranks at lower weight; they never replace OCR or image vectors.
 
 - **Filters:** All, Text, Images and Pinned. The filter is applied to the history query and to
   the semantic results.
@@ -231,11 +231,12 @@ at lower weight; they never replace OCR or image vectors.
   full-resolution manager copy in an in-window canvas with fit/zoom/pan controls (mouse wheel
   zooms, drag pans), **Copy**,
   **Crop** and **Save As…**, plus the **Extract with VLM** menu in the header. Copy uses the normal
-  clipboard path, so the original refreshes its history position and a crop becomes a new image
-  row. Crop mode draws a selection and offers **Copy crop** / **Save crop**; Save As writes outside
-  the manager store and never overwrites it. A VLM result opens on top of the image preview, so
-  Back returns to that preview. Image OCR text is never shown; a search description is shown only
-  on the explicit More Info page.
+  clipboard path and preserves a full image's original bytes and format, so the original refreshes
+  its history position; a crop is encoded as PNG and becomes a new image row. Crop mode draws a
+  selection and offers **Copy crop** / **Save crop**; Save As writes outside the manager store and
+  never overwrites it. A VLM result opens on top of the image preview, so Back returns to that
+  preview. Image OCR text is never shown; a search description is shown only on the explicit More
+  Info page.
 - **Pause:** the header pause button stops recording and shows a banner with Resume.
 - **Settings:** the main menu opens an in-window Settings page (Ctrl+,). It shows database item,
   vector, storage and image-file counts; checks SQLite integrity, foreign keys, vector sizes and
@@ -248,7 +249,9 @@ at lower weight; they never replace OCR or image vectors.
 - **Image understanding:** when the VLM model is installed, Settings shows the model and its
   server, toggles image actions, enables **Search descriptions** (off by default), chooses
   whether every image or only images with little OCR text is described, can generate or clear
-  descriptions, and sets the VLM idle timeout (default 3 minutes). Descriptions are additive:
+  descriptions, and sets the VLM idle timeout (default 3 minutes). **Clear** also switches
+  descriptions off so the background worker cannot immediately recreate what was removed; turn
+  it back on to rebuild (the Generate button is enabled once it is on). Descriptions are additive:
   they never replace OCR text or item vectors, and clearing them restores keyword/image search.
 - **Hotkeys:** Settings lists the five global shortcuts. Use the pencil to record a new one
   (Escape cancels, Backspace clears), the reset button to restore the clipshot default, or

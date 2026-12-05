@@ -132,13 +132,14 @@ required for the real session to load changed extension code.
 | S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
 | S5 | VLM image actions and caption search | implemented; nested action menu, preview, caption worker and caption-only search pass; real-session checks pending |
 | S6 | interactive image preview: zoom/pan, copy, crop, Save As | implemented; nested zoom/pan/crop/copy/save and VLM-back checks pass |
+| H1 | hardening sweep: ingest serialization, atomic images, caption cursors/epoch, debounced search, shared server lifecycle | 1.6.2; core tests, clippy, release build and nested harness pass |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
-manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
-multi-select with a batch bar and context menu, in-window text/image previews with zoom, pan,
-copy-image, crop and Save As, a pause banner,
+manager window with debounced hybrid search, cached thumbnails, All/Text/Images/Pinned filters, row
+actions, Ctrl/Shift multi-select with a batch bar and context menu, in-window text/image previews
+with zoom, pan, copy-image, crop and Save As, a pause banner,
 a Settings page with database health/maintenance, embedding-server controls, a hotkey editor and
 optional image understanding (VLM actions plus opt-in search descriptions), explicit
 **Copy text (OCR)**, empty states, per-item embedding/described status and a database-backed
@@ -166,8 +167,9 @@ never send `Item.text` directly for image rows.
 
 Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
-`GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(png: ay)`,
-`ScreenshotFeedback(png: ay)`, `Paste(text)`, `GetHotkeys -> a(sas)`,
+`GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(image: ay)`,
+`SetClipboardImageMime(image: ay, mime: s)`, `ScreenshotFeedback(png: ay)`, `Paste(text)`,
+`GetHotkeys -> a(sas)`,
 `SetHotkey(name, as)`, `ResetHotkey(name)` and `PauseHotkeys(b)`.
 
 Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
@@ -231,12 +233,22 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official
   revision `bfcd298762` also works, but do not switch to the official `main`. If the projector
   is missing, `embed_image` falls back to the image's hidden OCR text.
+- Never reuse `MMPROJ_URL`/`MMPROJ_SHA` for the VLM. The embedding projector and
+  `VLM_MMPROJ_URL`/`VLM_MMPROJ_SHA` are different files; `scripts/fetch-models.sh --vlm` must not
+  write the VisionPsy2 projector into `embed/`.
 - OCR rec width matters: keep the aspect-preserving width clamp at [320, 3200] (see
   `src/ocr.rs`). At 960 px a 1000 px-wide 13 px line is compressed 3-4x and drops whole
   characters; 3200 px is PP-OCRv6's deployment maximum and restores small UI text.
 - EmbeddingGemma-2 requires task prefixes and L2 renormalisation after 256-d truncation.
 - FTS5 external-content tables need the insert/delete/update triggers in `db.rs`; do not
   insert into `items_fts` manually alongside them.
+- Clipboard pulls must stay serialized by `AppHandle::ingest_lock`; otherwise two fast copies can
+  interleave OCR/DB work or commit out of order. Managed images are decoded before writing and
+  installed with temp file + fsync + rename. Orphan cleanup only deletes `<64 hex>.<ext>` files,
+  so a user-saved file in the images directory is left alone.
+- Reindex, backfill, the caption worker and the Settings caption batch must use the id-cursor
+  queries (`*_after`). Re-querying the oldest batch and filtering failures in memory starves newer
+  rows behind a full batch of failures.
 - `GApplication` parses process arguments. Parse clipshot's own flags first and pass only the
   program name to `run_with_args(&["clipshot"])`; otherwise `--hidden` aborts startup with
   `Unknown option --hidden`.
@@ -257,6 +269,10 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   through `Gio.bus_watch_name`, so Quit/crash removes it and starting the app restores it.
   Keep the indicator's `destroy` handler in sync: the panel can dispose actors before the bus
   watch fires during logout, and touching a disposed actor logs a `Gjs-CRITICAL`.
+- `ClipboardService` must cancel an open `AreaSelector` when the app name vanishes or the
+  extension disables; otherwise a crash during region selection leaves a full-screen modal grab.
+  The paste focus guard must compare `org.clipshot.app`, not `clipshot`, because that is the
+  Wayland WM class.
 - `GtkListBox` with `activate-on-single-click` enabled activates on Ctrl/Shift+click and skips
   its multiple-selection path. The manager's capture-phase click controller flips the property
   per press; do not remove it. Batch Forget must use `Db::forget_many` in one transaction, never
@@ -269,6 +285,15 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `AppHandle::start_idle_monitor` checks every 30 seconds; `Infer` must keep the active-request
   guard and touch activity on every embedding request so a long request cannot be stopped
   mid-flight. The Settings page writes this value back to `config.json` atomically (`0600`).
+- Both `llama-server` children use the shared `ManagedServer`/`await_health`/`spawn_with_log`
+  helpers in `infer.rs`. Keep idle stops guarded by `active_requests`; do not fork the lifecycle
+  code back into `vlm.rs`.
+- Self-write detection stores only a SHA-256 in `last_written`, never the copied text. Do not put
+  clipboard contents back into that slot; it would retain secrets in memory after a suppressed
+  event.
+- The manager debounces the semantic query by 140 ms and caches thumbnail textures by item id and
+  content fingerprint. Do not call `Infer::embed_query` directly from `search_changed` or decode a
+  thumbnail on every refresh.
 - The VLM is optional and additive. `src/vlm.rs` runs a second `llama-server` child with
   `qwen35`; pass `--jinja`, `--chat-template-kwargs '{"enable_thinking":false}'`, the image
   token limits, and `-ngl all` when a DRM render node exists. It must never replace OCR text,
@@ -277,12 +302,14 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   join search as weighted (0.5) RRF lists; disabling or clearing them must restore the original
   two-list fusion exactly.
 - Caption generation runs in a background worker and an optional one-shot Settings batch. Both
-  use `caption_one`; the batch sets `captioning` so the worker pauses. Do not retry the same
-  failed row forever in one run. `vlm_captions` defaults to false; sparse mode only describes
-  images whose OCR text is missing or under 80 characters. The VLM idle timeout is
-  `vlm_idle_minutes` (default 3), independent of the embedding child. Clearing descriptions
-  bumps `caption_epoch`; `caption_one` re-checks it before storing so an in-flight result cannot
-  reappear.
+  walk images with `images_missing_caption_after` and an increasing id cursor; a failed row must
+  only be skipped, never retried forever or allowed to hide newer rows. Both use `caption_one`;
+  the batch sets `captioning` so the worker pauses. `vlm_captions` defaults to false; sparse mode
+  only describes images whose OCR text is missing or under 80 characters. The VLM idle timeout is
+  `vlm_idle_minutes` (default 3), independent of the embedding child. Clearing descriptions bumps
+  `caption_epoch`, turns the feature off, and `caption_one` takes `caption_task_lock`, re-checks
+  `caption_is_current`, and checks the epoch before storing and after the caption embedding;
+  caption vectors are only inserted while the caption row still has the same text.
 - `Db::item_details` feeds **More Info**. It may show the generated caption there and nowhere
   else; OCR text is never shown, only its character count. It also reports SHA-256, path, file
   size, image dimensions, vector dimensions and caption model/version. `Item.described` drives
@@ -300,8 +327,11 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   `ShowHistory` and Settings use `close_subpage` (reset to main).
 - The image preview sizes a `GtkPicture` to `image × zoom` inside a scrolled window. Crop
   coordinates are display coordinates divided by zoom; keep `src/image_edit.rs` as the single
-  mapping/encoding path. Copy image uses normal `SetClipboardImage` semantics (original dedupes,
-  crop becomes a new history row). Save As must never write over the item's manager-owned path.
+  mapping/encoding path. Copy image uses normal `SetClipboardImage` semantics: a full copy keeps
+  the original bytes/format so its SHA-256 dedupes, a crop is encoded as PNG and becomes a new
+  history row. Non-PNG full copies use `SetClipboardImageMime`; if the old extension lacks it, the
+  app converts to PNG and uses `SetClipboardImage`. The extension sniffs/validates the MIME; do
+  not hardcode `image/png`. Save As must never write over the item's manager-owned path.
 - Probe findings on the target machine: code, Markdown (tables/documents/UI/handwriting), LaTeX,
   receipt JSON and read-text (including rotated text OCR missed) are strong; CSV mangles thousands
   separators and chart values, and translation of short French/German phrases is unreliable.

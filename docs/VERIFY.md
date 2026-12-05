@@ -170,7 +170,8 @@ described in ADR-004. Do not paper over it with delays.
 
 1. `Super+Shift+V`: the search field is focused and the first row is selected.
 2. Type a word that only appears in a screenshot's hidden OCR text (e.g. `port`). The image row
-   appears with `[image]`; the OCR text must not be visible.
+   appears with `[image]`; the OCR text must not be visible. Keyword results update immediately;
+   semantic results may replace them after a short typing pause.
 3. Click All, Text, Images and Pinned. Images shows only thumbnails; Pinned shows pinned rows;
    Text shows only text rows.
 4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page. A
@@ -212,6 +213,7 @@ described in ADR-004. Do not paper over it with delays.
 3. Click Reindex when vectors are missing or malformed. The row shows progress, each affected
    row updates its embedding badge, and the finished toast reports the count. Text and image rows
    must both be recovered; an image whose file is missing falls back to its stored OCR text.
+   Missing or malformed caption vectors are rebuilt from their stored description text.
    Reindex with no missing/malformed vectors reports `Nothing to reindex`.
 4. Click Optimize. The database size should shrink or stay the same and a toast confirms the
    operation. Click Rebuild Index; keyword search must still return the same rows afterwards.
@@ -274,8 +276,8 @@ byte-for-byte and not hardlinks, clipboard image PASS, two image rows with OCR t
 vector per image, `preview pixels: PASS` for the feedback overlay, `Search("port already in
 use")` returning a screenshot row, and `Forget` removing the manager copy while leaving the
 Pictures file. The generic JPEG must be stored with
-a `.jpg` extension even though the clipboard wrapper labels it `image/png`; the manager sniffs
-the real format. The script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
+a `.jpg` extension and the clipboard must advertise `image/jpeg`; the manager also sniffs the real
+format. The script prints its temp artifact directory. `Item::display_text` is unit-tested to render image
 rows as `[image]` even when OCR text is present, so the manager never displays it.
 
 Screenshot actions themselves perform no OCR. The clipboard manager OCRs the copied image for
@@ -399,7 +401,9 @@ The first server start after a fresh model download also logs
 `disabled the unused audio encoder in the mmproj`; afterwards the projector hash is
 `6fa5d091…`, subsequent starts do not log the patch again, and
 `./scripts/fetch-models.sh --embed` still reports `ok`.
-The audio tensors remain in the file but are not loaded.
+The audio tensors remain in the file but are not loaded. On an existing install,
+`./scripts/fetch-models.sh --embed` must name `EmbeddingGemma-2 mmproj Q8`; the
+VisionPsy2 projector belongs only under `vlm/` and must never be written to `embed/`.
 
 Copy the string
 `Error: listen EADDRINUSE: address already in use 127.0.0.1:8080`, then search:
@@ -489,9 +493,10 @@ Expected:
    and dimensions, vector dimensions, OCR character count (`used for search, not shown`), SHA-256
    and path. The description copy button must set the clipboard. Text rows must open More Info with
    character/byte counts instead of image fields.
-8. Disable descriptions or press **Clear**: `Described` badges disappear after refresh, caption
-   rows are gone, keyword/vector search returns to its previous results, and OCR text/image
-   vectors are untouched.
+8. Disable descriptions or press **Clear**: the **Search descriptions** toggle must switch off,
+   `Described` badges disappear after refresh, caption rows are gone, keyword/vector search
+   returns to its previous results, and OCR text/image vectors are untouched. Enabling the toggle
+   (then using **Generate**) must start a new pass; clearing must not be undone automatically.
 9. Set **Sleep after** for the VLM, leave it idle, and confirm the server stops; the next action
    restarts it. `Quit` must leave no `llama-server` child behind.
 10. `clipshot --doctor` must report `vlm: ok`; `clipshot --backfill` must generate missing
@@ -506,8 +511,9 @@ Expected:
 2. Zoom in/out and press Fit/1:1; the percentage and picture size must change. The mouse wheel
    zooms;
    dragging the image pans when it is larger than the viewport.
-3. Press Copy on the full image. The clipboard must contain `image/png`; the original item is
-   deduped and refreshed in history (no duplicate row with the same SHA).
+3. Press Copy on the full image. The clipboard must contain the image in its original format
+   (`image/png`, `image/jpeg`, `image/webp` or `image/bmp`); the original item is deduped and
+   refreshed in history (no duplicate row with the same SHA).
 4. Press Crop, drag a rectangle, and check the displayed source-pixel size. **Copy crop** must put
    a PNG of exactly that size on the clipboard and create a new image history row. **Cancel**
    must clear the selection and restore normal zoom/pan.

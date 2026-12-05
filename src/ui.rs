@@ -9,7 +9,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use clipshot::db::{Db, Item};
 use clipshot::dbus::{AppHandle, EmbeddingState, SettingsEvent, UiCommand};
-use clipshot::image_edit::{encode_png, fit_zoom, save_image_file, source_crop_rect, CropRect};
+use clipshot::image_edit::{
+    clipboard_image, fit_zoom, normalize_save_path, save_image_file, source_crop_rect, CropRect,
+};
 use clipshot::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
 use clipshot::vlm::ImageAction;
 
@@ -246,6 +248,8 @@ struct Ui {
     items: RefCell<Vec<Item>>,
     embedding_badges: RefCell<HashMap<i64, EmbeddingBadge>>,
     described_badges: RefCell<HashMap<i64, gtk::Box>>,
+    thumbnails: RefCell<HashMap<i64, ThumbCacheEntry>>,
+    search_timer: RefCell<Option<glib::SourceId>>,
     generation: Cell<u64>,
     filter: Cell<Filter>,
     paused: Cell<bool>,
@@ -269,6 +273,13 @@ struct EmbeddingBadge {
     container: gtk::Box,
     spinner: gtk::Spinner,
     label: gtk::Label,
+}
+
+/// Decoded thumbnail textures keyed by item id. The fingerprint detects a
+/// refreshed thumbnail without keeping the full bytes around.
+struct ThumbCacheEntry {
+    fingerprint: (usize, u64),
+    texture: gtk::gdk::Texture,
 }
 
 #[derive(Clone)]
@@ -526,6 +537,8 @@ pub fn build(
         items: RefCell::new(Vec::new()),
         embedding_badges: RefCell::new(HashMap::new()),
         described_badges: RefCell::new(HashMap::new()),
+        thumbnails: RefCell::new(HashMap::new()),
+        search_timer: RefCell::new(None),
         generation: Cell::new(0),
         filter: Cell::new(Filter::All),
         paused: Cell::new(handle.paused()),
@@ -615,11 +628,9 @@ pub fn build(
                     }
                     ui_for_commands.sync_activity_indicator();
                 }
-                UiCommand::VlmResult { id, action, text } => {
+                UiCommand::VlmResult { item, action, text } => {
                     ui_for_commands.vlm_busy.set(false);
-                    if let Some(item) = ui_for_commands.item_by_id(id) {
-                        ui_for_commands.show_vlm_result(&item, action, &text);
-                    }
+                    ui_for_commands.show_vlm_result(&item, action, &text);
                 }
                 UiCommand::VlmFailed {
                     id: _,
@@ -948,6 +959,7 @@ impl Ui {
             self.window.connect_close_request(move |window| {
                 if let Some(ui) = weak.upgrade() {
                     ui.cancel_hotkey_record();
+                    ui.cancel_search_timer();
                 }
                 window.set_visible(false);
                 glib::Propagation::Stop
@@ -1001,15 +1013,36 @@ impl Ui {
         }
 
         self.refresh(select_first);
+        self.cancel_search_timer();
 
         if !query.trim().is_empty() {
             let filter = self.filter.get();
-            self.handle.request_search(
-                query.to_string(),
-                filter.kind().map(str::to_owned),
-                filter.pinned_only(),
-                next,
-            );
+            let query = query.to_string();
+            let weak = Rc::downgrade(self);
+            // Debounce the semantic query so typing does not queue one model
+            // embedding per keystroke. Local FTS results are already visible.
+            let timer = glib::timeout_add_local(std::time::Duration::from_millis(140), move || {
+                let Some(ui) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                ui.search_timer.borrow_mut().take();
+                if ui.generation.get() == next {
+                    ui.handle.request_search(
+                        query.clone(),
+                        filter.kind().map(str::to_owned),
+                        filter.pinned_only(),
+                        next,
+                    );
+                }
+                glib::ControlFlow::Break
+            });
+            *self.search_timer.borrow_mut() = Some(timer);
+        }
+    }
+
+    fn cancel_search_timer(&self) {
+        if let Some(timer) = self.search_timer.borrow_mut().take() {
+            timer.remove();
         }
     }
 
@@ -1088,6 +1121,7 @@ impl Ui {
 
         if found.is_empty() {
             *self.items.borrow_mut() = Vec::new();
+            self.thumbnails.borrow_mut().clear();
             self.update_count(0);
             self.show_empty_state();
             self.update_selection_actions();
@@ -1100,6 +1134,10 @@ impl Ui {
         }
 
         *self.items.borrow_mut() = found;
+        let live: HashSet<i64> = self.items.borrow().iter().map(|item| item.id).collect();
+        self.thumbnails
+            .borrow_mut()
+            .retain(|id, _| live.contains(id));
         self.stack.set_visible_child_name("list");
         self.update_count(self.items.borrow().len());
 
@@ -1270,9 +1308,32 @@ impl Ui {
         wrapper.add_css_class("clipshot-thumb");
 
         if let Some(thumb) = &item.thumb {
-            if let Ok(texture) =
-                gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(thumb.clone()))
-            {
+            let fingerprint = thumb_fingerprint(thumb);
+            let cached = self
+                .thumbnails
+                .borrow()
+                .get(&item.id)
+                .filter(|entry| entry.fingerprint == fingerprint)
+                .map(|entry| entry.texture.clone());
+            let texture = match cached {
+                Some(texture) => Some(texture),
+                None => {
+                    match gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(thumb.clone())) {
+                        Ok(texture) => {
+                            self.thumbnails.borrow_mut().insert(
+                                item.id,
+                                ThumbCacheEntry {
+                                    fingerprint,
+                                    texture: texture.clone(),
+                                },
+                            );
+                            Some(texture)
+                        }
+                        Err(_) => None,
+                    }
+                }
+            };
+            if let Some(texture) = texture {
                 let picture = gtk::Picture::for_paintable(&texture);
                 picture.set_content_fit(gtk::ContentFit::Cover);
                 picture.set_can_shrink(true);
@@ -2475,6 +2536,7 @@ impl Ui {
                 }
                 if text.starts_with("Caption generation")
                     || text.starts_with("Captions need")
+                    || text.starts_with("Enable Search descriptions")
                     || text.starts_with("Wait for caption")
                 {
                     widgets.vlm_metadata.set_subtitle(&text);
@@ -3516,15 +3578,15 @@ impl Ui {
                 };
                 let handle = handle.clone();
                 let path = path.clone();
-                std::thread::spawn(
-                    move || match encode_png(std::path::Path::new(&path), crop) {
-                        Ok(png) => handle.copy_image(png),
+                std::thread::spawn(move || {
+                    match clipboard_image(std::path::Path::new(&path), crop) {
+                        Ok(image) => handle.copy_image(image.bytes, image.mime),
                         Err(error) => {
                             eprintln!("clipshot: encoding image copy failed: {error}");
                             handle.toast("Could not encode image");
                         }
-                    },
-                );
+                    }
+                });
             });
         }
 
@@ -3571,15 +3633,11 @@ impl Ui {
                             handle.toast("Could not choose a file");
                             return;
                         };
+                        let destination = normalize_save_path(&destination);
                         if destination == std::path::Path::new(&path) {
                             handle.toast("Choose a different file name");
                             return;
                         }
-                        let destination = if destination.extension().is_none() {
-                            destination.with_extension("png")
-                        } else {
-                            destination
-                        };
                         let handle = handle.clone();
                         let path = path.clone();
                         std::thread::spawn(move || {
@@ -3818,6 +3876,14 @@ impl Ui {
     }
 
     fn show_error_state(self: &Rc<Self>) {
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        *self.items.borrow_mut() = Vec::new();
+        self.embedding_badges.borrow_mut().clear();
+        self.described_badges.borrow_mut().clear();
+        self.thumbnails.borrow_mut().clear();
+
         self.empty.set_icon_name(Some("dialog-error-symbolic"));
         self.empty.set_title("Couldn't read clipboard history");
         self.empty.set_description(Some(
@@ -4082,6 +4148,17 @@ fn chip(label: &str) -> gtk::ToggleButton {
     button
 }
 
+fn thumb_fingerprint(bytes: &[u8]) -> (usize, u64) {
+    // FNV-1a is enough to notice a replaced thumbnail; this runs over a small
+    // WebP (typically well under 50 KiB), not the full image.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (bytes.len(), hash)
+}
+
 fn set_embedding_badge(badge: &EmbeddingBadge, state: EmbeddingState) {
     let warning = matches!(state, EmbeddingState::Failed | EmbeddingState::NotIndexed);
     if warning {
@@ -4153,13 +4230,7 @@ fn preview_text(text: &str) -> String {
     if trimmed.is_empty() {
         return "[empty]".to_owned();
     }
-
-    let mut chars = trimmed.chars();
-    let mut out: String = chars.by_ref().take(600).collect();
-    if chars.next().is_some() {
-        out.push('…');
-    }
-    out
+    truncate(trimmed, 600)
 }
 
 fn truncate(text: &str, max: usize) -> String {

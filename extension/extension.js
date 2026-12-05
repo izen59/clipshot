@@ -54,6 +54,10 @@ const INTERFACE_XML = `<node>
     <method name="SetClipboardImage">
       <arg type="ay" direction="in" name="data"/>
     </method>
+    <method name="SetClipboardImageMime">
+      <arg type="ay" direction="in" name="data"/>
+      <arg type="s" direction="in" name="mime"/>
+    </method>
     <method name="ScreenshotFeedback">
       <arg type="ay" direction="in" name="data"/>
     </method>
@@ -219,8 +223,13 @@ class AreaSelector extends St.Widget {
       return;
     this._done = true;
 
-    if (this._grab)
-      Main.popModal(this._grab);
+    if (this._grab) {
+      try {
+        Main.popModal(this._grab);
+      } catch (error) {
+        console.debug(`clipshot: selector modal cleanup failed: ${error}`);
+      }
+    }
     this._grab = null;
 
     this.destroy();
@@ -248,6 +257,7 @@ class ClipboardService {
     this._virtualKeyboard = null;
     this._previewActor = null;
     this._previewTimeout = 0;
+    this._activeSelector = null;
   }
 
   enable() {
@@ -286,6 +296,8 @@ class ClipboardService {
   }
 
   disable() {
+    this.cancelSelection();
+
     if (this._selection && this._ownerChangedId) {
       this._selection.disconnect(this._ownerChangedId);
     }
@@ -401,6 +413,7 @@ class ClipboardService {
 
     const monitor = Main.layoutManager.primaryMonitor;
     if (!monitor) {
+      box.destroy();
       return;
     }
 
@@ -435,6 +448,8 @@ class ClipboardService {
   }
 
   _onOwnerChanged(selectionType) {
+    if (!this._selection)
+      return;
     if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD)
       return;
 
@@ -481,7 +496,45 @@ class ClipboardService {
     if (!this._selection)
       return [];
 
-    return this._selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) ?? [];
+    try {
+      return (
+        this._selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) ??
+        []
+      );
+    } catch (error) {
+      console.debug(`clipshot: clipboard format query failed: ${error}`);
+      return [];
+    }
+  }
+
+  /// Sniff the image format so a full JPEG/WebP/BMP copy keeps its real MIME
+  /// and its original bytes, which lets the manager dedupe by SHA-256.
+  _imageMime(bytes) {
+    if (
+      bytes.length >= 8 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47
+    )
+      return 'image/png';
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+      return 'image/jpeg';
+    if (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    )
+      return 'image/webp';
+    if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d)
+      return 'image/bmp';
+    return 'image/png';
   }
 
   _handleMethodCall(
@@ -526,7 +579,21 @@ class ClipboardService {
       // image and create the history row. The screenshot tool only saves/copies.
       St.Clipboard.get_default().set_content(
         St.ClipboardType.CLIPBOARD,
-        'image/png',
+        this._imageMime(bytes),
+        new GLib.Bytes(bytes)
+      );
+      invocation.return_value(null);
+      return;
+    }
+
+    if (methodName === 'SetClipboardImageMime') {
+      const [data, mime] = parameters.deepUnpack();
+      const bytes = Uint8Array.from(data);
+      const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'];
+      const type = allowed.includes(mime) ? mime : this._imageMime(bytes);
+      St.Clipboard.get_default().set_content(
+        St.ClipboardType.CLIPBOARD,
+        type,
         new GLib.Bytes(bytes)
       );
       invocation.return_value(null);
@@ -671,9 +738,28 @@ class ClipboardService {
 
   _selectArea() {
     return new Promise(resolve => {
-      const selector = new AreaSelector(resolve);
-      selector.start();
+      const selector = new AreaSelector(rect => {
+        if (this._activeSelector === selector)
+          this._activeSelector = null;
+        resolve(rect);
+      });
+      this._activeSelector = selector;
+      try {
+        selector.start();
+      } catch (error) {
+        this._activeSelector = null;
+        console.error(`clipshot: region selector failed: ${error}`);
+        resolve(null);
+      }
     });
+  }
+
+  /// Cancel an in-progress region selection, e.g. when the app exits or the
+  /// extension is disabled while the modal selector is open.
+  cancelSelection() {
+    const selector = this._activeSelector;
+    this._activeSelector = null;
+    selector?._finish(null);
   }
 
   async _captureBytes(mode) {
@@ -803,7 +889,9 @@ class ClipboardService {
 
     const focus = global.display.focus_window;
     const wmClass = focus?.get_wm_class?.()?.toLowerCase?.() ?? '';
-    if (!focus || wmClass === 'clipshot') {
+    // GNOME reports the manager as org.clipshot.App, not "clipshot".
+    const isSelf = wmClass === 'org.clipshot.app' || wmClass.includes('clipshot');
+    if (!focus || isSelf) {
       // The GTK popup did not relinquish focus; do not paste into ourselves.
       console.log(`clipshot: paste aborted, focus=${wmClass || 'none'}`);
       return;
@@ -1014,6 +1102,10 @@ export default class ClipshotExtension extends Extension {
   }
 
   _removeIndicator() {
+    // If the app dies while a region selector is open, close the modal so the
+    // desktop does not stay captured by an orphaned overlay.
+    this._clipboardService?.cancelSelection();
+
     const indicator = this._indicator;
     this._indicator = null;
     if (!indicator)

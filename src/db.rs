@@ -259,16 +259,17 @@ impl Db {
         path: Option<&str>,
         sha256: &str,
     ) -> Result<(i64, bool)> {
-        let conn = self.connection()?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
 
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO items (ts, source_app, kind, text, thumb, path, sha256)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![ts, source_app, kind, text, thumb, path, sha256],
         )?;
-        let inserted = conn.changes() == 1;
+        let inserted = tx.changes() == 1;
 
-        let id: i64 = conn.query_row(
+        let id: i64 = tx.query_row(
             "SELECT id FROM items WHERE sha256 = ?1",
             params![sha256],
             |row| row.get(0),
@@ -278,7 +279,7 @@ impl Db {
             // Refreshing a duplicate should repair stale metadata (an old
             // Pictures path, missing OCR text or a missing thumbnail) but never
             // erase a stored value.
-            conn.execute(
+            tx.execute(
                 "UPDATE items
                  SET ts = ?1, source_app = COALESCE(?2, source_app),
                      path = COALESCE(?3, path),
@@ -289,6 +290,7 @@ impl Db {
             )?;
         }
 
+        tx.commit()?;
         Ok((id, inserted))
     }
 
@@ -539,17 +541,29 @@ impl Db {
     /// Includes image rows so a reindex can recover their visual vectors
     /// instead of only the OCR-text fallback.
     pub fn missing_vector_items(&self, limit: u32) -> Result<Vec<ReindexItem>> {
+        self.missing_vector_items_after(limit, 0)
+    }
+
+    /// Like [`Self::missing_vector_items`], but only rows with `id > after_id`.
+    /// Callers use the last returned id as a cursor so a failed row cannot hide
+    /// newer rows behind the batch limit.
+    pub fn missing_vector_items_after(
+        &self,
+        limit: u32,
+        after_id: i64,
+    ) -> Result<Vec<ReindexItem>> {
         let expected = VECTOR_BYTES;
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT i.id, i.kind, i.text, i.path
              FROM items i
              LEFT JOIN vectors v ON v.item_id = i.id
-             WHERE v.item_id IS NULL OR length(v.vec) != ?2
-             ORDER BY i.ts ASC
+             WHERE (v.item_id IS NULL OR length(v.vec) != ?2)
+               AND i.id > ?3
+             ORDER BY i.id ASC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64, expected], |row| {
+        let rows = stmt.query_map(params![limit as i64, expected, after_id], |row| {
             Ok(ReindexItem {
                 id: row.get(0)?,
                 kind: row.get(1)?,
@@ -573,8 +587,9 @@ impl Db {
     }
 
     pub fn set_caption(&self, id: i64, text: &str, model: &str, prompt_version: i64) -> Result<()> {
-        let conn = self.connection()?;
-        conn.execute(
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO captions (item_id, text, model, prompt_version, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(item_id) DO UPDATE SET
@@ -584,18 +599,50 @@ impl Db {
                  created_at = excluded.created_at",
             params![id, text, model, prompt_version, now_ms()],
         )?;
+        // A vector belongs to one text. Drop the old one so a failed or
+        // interrupted re-embedding cannot leave a vector for stale text.
+        tx.execute(
+            "DELETE FROM caption_vectors WHERE item_id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn set_caption_vector(&self, id: i64, vector: &[f32]) -> Result<()> {
+    /// Store a caption vector only while the caption row still has `text`.
+    /// Clearing descriptions, regenerating a caption, or another process
+    /// changing the text can otherwise leave a searchable vector for old text.
+    pub fn set_caption_vector(&self, id: i64, text: &str, vector: &[f32]) -> Result<bool> {
         let bytes = encode_vector(vector);
         let conn = self.connection()?;
-        conn.execute(
-            "INSERT INTO caption_vectors (item_id, vec) VALUES (?1, ?2)
+        let changed = conn.execute(
+            "INSERT INTO caption_vectors (item_id, vec)
+             SELECT ?1, ?3
+             WHERE EXISTS (SELECT 1 FROM captions WHERE item_id = ?1 AND text = ?2)
              ON CONFLICT(item_id) DO UPDATE SET vec = excluded.vec",
-            params![id, bytes],
+            params![id, text, bytes],
         )?;
-        Ok(())
+        Ok(changed == 1)
+    }
+
+    /// Remove a caption only if it still matches `text`. This keeps a stale
+    /// in-flight result from deleting a newer description written by another
+    /// process.
+    pub fn remove_caption_if(&self, id: i64, text: &str) -> Result<bool> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "DELETE FROM captions WHERE item_id = ?1 AND text = ?2",
+            params![id, text],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "DELETE FROM caption_vectors WHERE item_id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
     }
 
     pub fn caption_text(&self, id: i64) -> Result<Option<String>> {
@@ -609,13 +656,30 @@ impl Db {
             .optional()?)
     }
 
+    /// Whether a caption for this item already matches the current prompt
+    /// version. Used to avoid duplicate work when the background worker and a
+    /// Settings batch race for the same image.
+    pub fn caption_is_current(&self, id: i64, prompt_version: i64) -> Result<bool> {
+        let conn = self.connection()?;
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM captions WHERE item_id = ?1 AND prompt_version = ?2",
+                params![id, prompt_version],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Remove every generated caption and caption vector. OCR text and item
     /// vectors are untouched.
     pub fn clear_captions(&self) -> Result<usize> {
-        let conn = self.connection()?;
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM captions", [], |row| row.get(0))?;
-        conn.execute("DELETE FROM captions", [])?;
-        conn.execute("DELETE FROM caption_vectors", [])?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM captions", [], |row| row.get(0))?;
+        tx.execute("DELETE FROM captions", [])?;
+        tx.execute("DELETE FROM caption_vectors", [])?;
+        tx.commit()?;
         Ok(count as usize)
     }
 
@@ -628,6 +692,19 @@ impl Db {
         sparse: bool,
         prompt_version: i64,
     ) -> Result<Vec<ReindexItem>> {
+        self.images_missing_caption_after(limit, sparse, prompt_version, 0)
+    }
+
+    /// Cursor form of [`Self::images_missing_caption`]. The worker and one-shot
+    /// batch use the last id so a failed image cannot starve every newer image
+    /// behind the batch limit.
+    pub fn images_missing_caption_after(
+        &self,
+        limit: u32,
+        sparse: bool,
+        prompt_version: i64,
+        after_id: i64,
+    ) -> Result<Vec<ReindexItem>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(
             "SELECT i.id, i.kind, i.text, i.path
@@ -636,11 +713,12 @@ impl Db {
              WHERE i.kind = 'image'
                AND (c.item_id IS NULL OR c.prompt_version != ?3)
                AND (?2 = 0 OR i.text IS NULL OR length(trim(i.text)) < 80)
-             ORDER BY i.ts ASC
+               AND i.id > ?4
+             ORDER BY i.id ASC
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(
-            params![limit as i64, i64::from(sparse), prompt_version],
+            params![limit as i64, i64::from(sparse), prompt_version, after_id],
             |row| {
                 Ok(ReindexItem {
                     id: row.get(0)?,
@@ -652,6 +730,21 @@ impl Db {
         )?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
+    }
+
+    /// Number of images the current caption policy would process.
+    pub fn images_missing_caption_count(&self, sparse: bool, prompt_version: i64) -> Result<i64> {
+        let conn = self.connection()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*)
+             FROM items i
+             LEFT JOIN captions c ON c.item_id = i.id
+             WHERE i.kind = 'image'
+               AND (c.item_id IS NULL OR c.prompt_version != ?2)
+               AND (?1 = 0 OR i.text IS NULL OR length(trim(i.text)) < 80)",
+            params![i64::from(sparse), prompt_version],
+            |row| row.get(0),
+        )?)
     }
 
     /// FTS ranking over generated captions. Returns item ids best-first.
@@ -710,29 +803,52 @@ impl Db {
             Ok((id, bytes))
         })?;
 
-        let mut scored = Vec::new();
-        for row in rows {
-            let (id, bytes) = row?;
-            if bytes.len() != query.len() * 4 {
-                continue;
-            }
-            let mut score = 0.0f32;
-            for (chunk, value) in bytes.chunks_exact(4).zip(query) {
-                let stored = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                score += stored * value;
-            }
-            scored.push((id, score));
-        }
-
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        scored.truncate(limit as usize);
-        Ok(scored.into_iter().map(|(id, _)| id).collect())
+        Ok(rank_vector_rows(rows, query, limit)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
     }
 
     pub fn bad_caption_vector_count(&self) -> Result<i64> {
         let conn = self.connection()?;
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM caption_vectors WHERE length(vec) != ?1",
+            params![VECTOR_BYTES],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Captions whose vector is missing or has the wrong length, oldest id
+    /// first. Used by the Settings reindex in addition to item vectors.
+    pub fn caption_vector_candidates(
+        &self,
+        limit: u32,
+        after_id: i64,
+    ) -> Result<Vec<(i64, String)>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT c.item_id, c.text
+             FROM captions c
+             LEFT JOIN caption_vectors cv ON cv.item_id = c.item_id
+             WHERE (cv.item_id IS NULL OR length(cv.vec) != ?2)
+               AND c.item_id > ?3
+             ORDER BY c.item_id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64, VECTOR_BYTES, after_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn caption_vector_missing_count(&self) -> Result<i64> {
+        let conn = self.connection()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*)
+             FROM captions c
+             LEFT JOIN caption_vectors cv ON cv.item_id = c.item_id
+             WHERE cv.item_id IS NULL OR length(cv.vec) != ?1",
             params![VECTOR_BYTES],
             |row| row.get(0),
         )?)
@@ -770,23 +886,7 @@ impl Db {
             Ok((id, bytes))
         })?;
 
-        let mut scored = Vec::new();
-        for row in rows {
-            let (id, bytes) = row?;
-            if bytes.len() != query.len() * 4 {
-                continue;
-            }
-            let mut score = 0.0f32;
-            for (chunk, value) in bytes.chunks_exact(4).zip(query) {
-                let stored = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                score += stored * value;
-            }
-            scored.push((id, score));
-        }
-
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        scored.truncate(limit as usize);
-        Ok(scored)
+        rank_vector_rows(rows, query, limit)
     }
 
     pub fn items_by_ids(&self, ids: &[i64]) -> Result<Vec<Item>> {
@@ -911,6 +1011,35 @@ fn encode_vector(vector: &[f32]) -> Vec<u8> {
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect()
+}
+
+/// Score streamed `(item_id, little_endian_f32_blob)` rows against a query and
+/// return the best `limit` ids. Vectors are L2-normalized before storage, so the
+/// dot product is the cosine similarity. Rows with the wrong length are ignored.
+fn rank_vector_rows(
+    rows: impl Iterator<Item = rusqlite::Result<(i64, Vec<u8>)>>,
+    query: &[f32],
+    limit: u32,
+) -> Result<Vec<(i64, f32)>> {
+    let expected = std::mem::size_of_val(query);
+    let mut scored = Vec::new();
+
+    for row in rows {
+        let (id, bytes) = row?;
+        if bytes.len() != expected {
+            continue;
+        }
+        let mut score = 0.0f32;
+        for (chunk, value) in bytes.chunks_exact(4).zip(query) {
+            let stored = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            score += stored * value;
+        }
+        scored.push((id, score));
+    }
+
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scored.truncate(limit as usize);
+    Ok(scored)
 }
 
 fn now_ms() -> i64 {
@@ -1371,7 +1500,8 @@ mod tests {
         db.set_vector(id, &vector).unwrap();
         db.set_caption(id, "a chart of temperatures", "test-model", 7)
             .unwrap();
-        db.set_caption_vector(id, &vector).unwrap();
+        db.set_caption_vector(id, "a chart of temperatures", &vector)
+            .unwrap();
 
         let details = db.item_details(id).unwrap().unwrap();
         assert_eq!(details.kind, "image");
@@ -1409,6 +1539,8 @@ mod tests {
 
         db.set_caption(id, "line chart of GPU usage", "test-model", 1)
             .unwrap();
+        assert!(db.caption_is_current(id, 1).unwrap());
+        assert!(!db.caption_is_current(id, 2).unwrap());
         assert_eq!(
             db.caption_text(id).unwrap().as_deref(),
             Some("line chart of GPU usage")
@@ -1459,7 +1591,8 @@ mod tests {
         );
 
         let vector = vec![0.5f32; crate::infer::EMBED_DIM];
-        db.set_caption_vector(id, &vector).unwrap();
+        db.set_caption_vector(id, "new inventory term", &vector)
+            .unwrap();
         assert_eq!(
             db.caption_vector_search_filtered(&vector, 10, None, false)
                 .unwrap(),
@@ -1497,6 +1630,59 @@ mod tests {
         let ids: Vec<i64> = all.into_iter().map(|item| item.id).collect();
         assert!(ids.contains(&short));
         assert!(ids.contains(&long));
+        assert_eq!(db.images_missing_caption_count(true, 1).unwrap(), 1);
+        assert_eq!(db.images_missing_caption_count(false, 1).unwrap(), 2);
+    }
+
+    #[test]
+    fn reindex_cursors_advance_past_failed_rows() {
+        let db = Db::open_in_memory().unwrap();
+        let (first, _) = db.insert_text("first", None).unwrap();
+        let (second, _) = db.insert_text("second", None).unwrap();
+        let (third, _) = db.insert_text("third", None).unwrap();
+
+        let batch = db.missing_vector_items_after(2, 0).unwrap();
+        assert_eq!(
+            batch.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        let next = db
+            .missing_vector_items_after(2, batch.last().unwrap().id)
+            .unwrap();
+        assert_eq!(
+            next.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![third]
+        );
+    }
+
+    #[test]
+    fn caption_cursors_advance_past_processed_images() {
+        let db = Db::open_in_memory().unwrap();
+        let (first, _) = db
+            .insert_image("caption-cursor-1", None, None, None, None)
+            .unwrap();
+        let (second, _) = db
+            .insert_image("caption-cursor-2", None, None, None, None)
+            .unwrap();
+        let (third, _) = db
+            .insert_image("caption-cursor-3", None, None, None, None)
+            .unwrap();
+
+        let batch = db.images_missing_caption_after(2, false, 1, 0).unwrap();
+        assert_eq!(
+            batch.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![first, second]
+        );
+
+        db.set_caption(first, "first", "test-model", 1).unwrap();
+        let next = db
+            .images_missing_caption_after(2, false, 1, batch.last().unwrap().id)
+            .unwrap();
+        assert_eq!(
+            next.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![third]
+        );
+        assert_eq!(db.images_missing_caption_count(false, 1).unwrap(), 2);
     }
 
     #[test]
@@ -1509,7 +1695,15 @@ mod tests {
             .unwrap();
 
         let vector = vec![0.25f32; crate::infer::EMBED_DIM];
-        db.set_caption_vector(id, &vector).unwrap();
+        assert_eq!(db.caption_vector_missing_count().unwrap(), 1);
+        let candidates = db.caption_vector_candidates(10, 0).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, id);
+
+        db.set_caption_vector(id, "a chart of temperatures", &vector)
+            .unwrap();
+        assert_eq!(db.caption_vector_missing_count().unwrap(), 0);
+        assert!(db.caption_vector_candidates(10, 0).unwrap().is_empty());
         assert_eq!(
             db.caption_vector_search_filtered(&vector, 10, None, false)
                 .unwrap(),
@@ -1517,8 +1711,55 @@ mod tests {
         );
         assert_eq!(db.bad_caption_vector_count().unwrap(), 0);
 
-        db.set_caption_vector(id, &[1.0, 0.0]).unwrap();
+        db.set_caption_vector(id, "a chart of temperatures", &[1.0, 0.0])
+            .unwrap();
         assert_eq!(db.bad_caption_vector_count().unwrap(), 1);
         assert_eq!(db.bad_vector_count().unwrap(), 1);
+        assert_eq!(db.caption_vector_missing_count().unwrap(), 1);
+        assert_eq!(db.caption_vector_candidates(10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn caption_vector_requires_a_caption_row() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image("caption-orphan", None, None, None, None)
+            .unwrap();
+        let vector = vec![0.5f32; crate::infer::EMBED_DIM];
+
+        assert!(!db
+            .set_caption_vector(id, "missing caption", &vector)
+            .unwrap());
+        assert!(db
+            .caption_vector_search_filtered(&vector, 10, None, false)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn remove_caption_clears_both_indexes() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image("caption-remove", None, None, None, None)
+            .unwrap();
+        let vector = vec![0.5f32; crate::infer::EMBED_DIM];
+        db.set_caption(id, "a bar chart of revenue", "test-model", 1)
+            .unwrap();
+        assert!(db
+            .set_caption_vector(id, "a bar chart of revenue", &vector)
+            .unwrap());
+
+        assert!(!db.remove_caption_if(id, "a different caption").unwrap());
+        assert!(db.caption_text(id).unwrap().is_some());
+        assert!(db.remove_caption_if(id, "a bar chart of revenue").unwrap());
+        assert!(db.caption_text(id).unwrap().is_none());
+        assert!(db
+            .search_captions_filtered("revenue", 10, None, false)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .caption_vector_search_filtered(&vector, 10, None, false)
+            .unwrap()
+            .is_empty());
     }
 }

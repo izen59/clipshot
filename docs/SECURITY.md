@@ -35,9 +35,10 @@ the user's own processes, but:
 - **Card numbers:** 13–19 digit runs validated with Luhn.
 
 The config lives at `${XDG_CONFIG_HOME}/clipshot/config.json`; the exclusion list is data, not
-code. Invalid regexes are a startup error, not a silent skip. The Settings page updates only the
-`llama_idle_minutes` runtime field, writing a private temporary file and renaming it (`0600`).
-The file never contains clipboard content.
+code. Invalid regexes are a startup error, not a silent skip. The Settings page updates the
+runtime fields (`llama_idle_minutes` and the VLM toggles/timeouts) by writing a private temporary
+file and renaming it (`0600`). The file never contains clipboard content. Self-write detection
+stores only a SHA-256 of the text clipshot just wrote, never the text itself.
 
 This is best-effort. Pattern misses are possible; the product must never claim it catches all
 secrets.
@@ -51,9 +52,11 @@ secrets.
   are **not** stored in SQLite.
 - The manager writes an independent, byte-for-byte copy to
   `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (file `0600`, directory `0700`), preserving the
-  original format. It never hardlinks: deleting or moving a `~/Pictures/clipshot` screenshot
-  leaves the manager copy intact, and vice versa. Other applications' copied images are written
-  only to app data.
+  original format. Writes use a private temporary file, fsync and rename; startup and post-ingest
+  cleanup delete only unreferenced files with clipshot's `<64 hex>.<ext>` name, never a user-saved
+  file. It never hardlinks: deleting or moving a `~/Pictures/clipshot` screenshot leaves the
+  manager copy intact, and vice versa. Other applications' copied images are written only to app
+  data.
 - Screenshot actions save the user-visible PNG to `$XDG_PICTURES_DIR/clipshot` (file `0600`).
   OCR-only actions never save an image.
 - Unpinned image history is capped at 500 rows / 2 GiB and pruned oldest-first. `Forget` deletes
@@ -166,14 +169,17 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   error classes only.
 - Captions are local search metadata: never displayed on image rows and never returned by Search.
   They are shown only in the user-initiated **More Info** page, never sent over the network, and
-  removed by clearing the feature. OCR text remains hidden everywhere. Action results are shown
-  only in the user-initiated preview and copied only on request.
+  removed by clearing the feature. Clearing invalidates in-flight generation, deletes caption
+  vectors with their caption, and turns automatic descriptions off so they cannot immediately
+  return. OCR text remains hidden everywhere. Action results are shown only in the user-initiated
+  preview and copied only on request.
 - The VLM child only talks to `127.0.0.1`; it adds no network egress.
 
 ## Image preview
 
-- Copy image uses the normal extension clipboard path; original images dedupe by SHA and crops
-  can create a new image history row. Clipboard bytes are never logged.
+- Copy image uses the normal extension clipboard path; a full image keeps its original
+  bytes/format (so it dedupes by SHA) and a crop is encoded as PNG (creating a new image row).
+  Clipboard bytes are never logged.
 - Save As writes only to the user-selected path and refuses the manager-owned image path; it does
   not modify history or the managed copy.
 - Crop/save encoding runs off the GTK thread and logs only item IDs, paths on failure, and error

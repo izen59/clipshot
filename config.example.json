@@ -13,5 +13,9 @@
   ],
   "max_text_bytes": 1048576,
   "max_image_bytes": 33554432,
-  "llama_idle_minutes": 10
+  "llama_idle_minutes": 10,
+  "vlm_actions": true,
+  "vlm_captions": false,
+  "vlm_caption_all": false,
+  "vlm_idle_minutes": 3
 }

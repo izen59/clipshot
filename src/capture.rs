@@ -31,11 +31,12 @@ impl CaptureMode {
     }
 }
 
-/// Ask the extension for raw PNG bytes. The 180 s timeout covers an unhurried
-/// interactive region selection; ordinary captures return in milliseconds.
+/// Ask the extension for raw PNG bytes. The 600 s timeout covers a very
+/// unhurried interactive region selection; ordinary captures return in
+/// milliseconds.
 pub async fn capture(mode: CaptureMode) -> anyhow::Result<Vec<u8>> {
     let connection = zbus::connection::Builder::session()?
-        .method_timeout(Duration::from_secs(180))
+        .method_timeout(Duration::from_secs(600))
         .build()
         .await?;
 

@@ -447,7 +447,9 @@ as an opt-in, off-by-default feature:
 and can be cleared. Actions remain preview-first because model output is untrusted. CSV and
 translation are intentionally absent; freeform image questions and batch VLM actions are
 deferred. The feature is removable by deleting the model, disabling the toggles, clearing the
-caption tables, or removing `src/vlm.rs` and its hooks.
+caption tables, or removing `src/vlm.rs` and its hooks. **Clear** also turns *Search
+descriptions* off so the background worker cannot immediately recreate the removed captions;
+enabling the toggle starts a fresh pass (the Generate button is enabled once it is on).
 
 ## ADR-027 — Image preview is an interactive canvas
 
@@ -459,14 +461,45 @@ cropping and Save As, and a VLM result opened from the preview used to replace i
 `image × zoom`, with a floating toolbar for Fit, 1:1, zoom, Copy, Crop and Save As. Drag pans the
 scroll adjustments; the mouse wheel zooms. Crop mode overlays a selection on the picture and maps
 display coordinates back to source pixels; copy/save act on the selection without modifying the
-original. Copy uses the normal `SetClipboardImage` path (so original copies dedupe/refresh and
-crops create history rows); Save As uses `GtkFileDialog` and refuses to overwrite the managed
-copy. Previews are pushed one navigation level at a time, so Back returns to the image preview;
-Escape pops one level, while `ShowHistory`/Settings still reset to the list. Pure crop/encode
-helpers live in `src/image_edit.rs`.
+original. Copy uses the normal `SetClipboardImage` path; a full image keeps its original
+bytes/format (so it dedupes by SHA) and a crop is PNG (so it becomes a new row). Save As uses
+`GtkFileDialog` and refuses to overwrite the managed copy. Previews are pushed one navigation
+level at a time, so Back returns to the image preview; Escape pops one level, while
+`ShowHistory`/Settings still reset to the list. Pure crop/encode helpers live in
+`src/image_edit.rs`.
 
 **Consequences:** The original manager image is never edited. Copying a crop intentionally adds a
 new image history row; saving does not. Very large images can make decode/encode slow, so those
 operations run off the GTK thread. EXIF-rotated photos remain a quality risk until orientation is
 normalized. Fit is recalculated on first map; window resizes keep the current zoom until the user
 presses Fit.
+
+## ADR-028 — Ingest, captions and maintenance make forward progress safely
+
+**Context:** The first implementation could interleave two clipboard pulls, leave a partial
+managed image after a crash, starve newer rows behind batches of failed reindex/caption
+candidates, and let a concurrent clear leave an orphan caption vector. The manager also queued a
+semantic embedding for every keystroke and re-decoded each thumbnail on every refresh.
+
+**Decision:** Apply the narrowest fix at each boundary:
+
+- clipboard pulls are serialized with a Tokio ingest lock, and paused state is re-checked after
+  acquiring it;
+- managed images are decoded for the thumbnail before writing, written through a private
+  temporary file plus fsync and rename, and unreferenced files are removed only when they match
+  clipshot's `<64 hex>.<ext>` naming pattern;
+- reindex, caption backfill, the caption worker and the Settings caption batch walk rows by an
+  increasing id cursor, so a failed row cannot hide newer rows behind the batch limit;
+- caption vectors are inserted only while their caption row still has the same text; a generation
+  checks the caption epoch again after the model call, serializes the worker/batch on a task lock,
+  re-checks the current prompt version, and removes only the caption text it wrote, so a
+  concurrent clear or regeneration cannot leave searchable orphan/stale data. **Clear** disables
+  automatic descriptions; an explicit toggle or Generate starts them again;
+- the semantic query is debounced by 140 ms, thumbnails are cached by item id and a content
+  fingerprint, and clipboard images are decoded once for thumbnail plus OCR.
+
+**Consequences:** A slow OCR pass delays a later copy instead of committing out of order. A crash
+or failed insert cannot leak storage, and maintenance always eventually reaches the end of the
+history. The manager stays responsive while typing and does not retain copied text for self-write
+detection (only its SHA-256). These are internal invariants; the D-Bus and database schemas are
+unchanged.

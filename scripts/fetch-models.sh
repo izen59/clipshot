@@ -23,8 +23,8 @@ MMPROJ_PATCHED_SHA="6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a309244ace65
 
 VLM_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/VisionPsy2-850M-q5_k_m-imat.gguf"
 VLM_SHA="daf295e7eddfa602a4347d0bd37ea15db8ad31b92db1201545dde3701a9b0d32"
-MMPROJ_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/mmproj-VisionPsy2-850M-q8.gguf"
-MMPROJ_SHA="fb80f1cd24bc14b359cc19e5507bcd27b002b52bf82efe9e2810fed435cbc5d8"
+VLM_MMPROJ_URL="https://huggingface.co/qvac/VisionPsy2-850M-GGUF/resolve/main/mmproj-VisionPsy2-850M-q8.gguf"
+VLM_MMPROJ_SHA="fb80f1cd24bc14b359cc19e5507bcd27b002b52bf82efe9e2810fed435cbc5d8"
 
 want_ocr=1
 want_embed=1
@@ -115,7 +115,7 @@ fi
 
 if [ "$want_vlm" = 1 ]; then
   fetch "$VLM_URL" "$MODEL_DIR/vlm/VisionPsy2-850M-q5_k_m-imat.gguf" "$VLM_SHA" "VisionPsy2 850M q5_k_m-imat"
-  fetch "$MMPROJ_URL" "$MODEL_DIR/vlm/mmproj-VisionPsy2-850M-q8.gguf" "$MMPROJ_SHA" "VisionPsy2 850M mmproj"
+  fetch "$VLM_MMPROJ_URL" "$MODEL_DIR/vlm/mmproj-VisionPsy2-850M-q8.gguf" "$VLM_MMPROJ_SHA" "VisionPsy2 850M mmproj"
 fi
 
 echo

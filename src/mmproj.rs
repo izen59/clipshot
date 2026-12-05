@@ -21,6 +21,7 @@ const TYPE_STRING: u32 = 8;
 const TYPE_ARRAY: u32 = 9;
 const MAX_KEY_LEN: u64 = 1024 * 1024;
 const MAX_ARRAY_ELEMENTS: u64 = 1_000_000;
+const MAX_METADATA_ENTRIES: u64 = 1_000_000;
 
 /// Set `clip.has_audio_encoder=false` in place. Returns true when this call
 /// changed the file, false when it was already vision-only or the key is absent.
@@ -40,6 +41,9 @@ pub fn disable_audio(path: &Path) -> Result<bool> {
     }
     let _tensor_count = read_u64(&mut reader)?;
     let kv_count = read_u64(&mut reader)?;
+    if kv_count > MAX_METADATA_ENTRIES {
+        bail!("GGUF metadata has too many entries ({kv_count})");
+    }
 
     for _ in 0..kv_count {
         let key = read_string(&mut reader)?;

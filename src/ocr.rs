@@ -53,15 +53,17 @@ pub fn status(paths: &Paths) -> OcrStatus {
     }
 }
 
-pub fn missing(paths: &Paths) -> Vec<std::path::PathBuf> {
-    [paths.ocr_det(), paths.ocr_rec(), paths.ocr_dict()]
-        .into_iter()
-        .filter(|path| !path.is_file())
-        .collect()
-}
-
 /// Recognize text in a PNG/JPEG/WebP image. Models are loaded once per process.
 pub fn recognize(paths: &Paths, bytes: &[u8]) -> Result<String> {
+    let image = image::load_from_memory(bytes)
+        .context("decoding capture")?
+        .to_rgb8();
+    recognize_image(paths, image)
+}
+
+/// Recognize text in an already decoded RGB image. Callers that also need a
+/// thumbnail can decode once and reuse the pixels.
+pub fn recognize_image(paths: &Paths, image: RgbImage) -> Result<String> {
     let model_paths = paths.clone();
     let cell = OCR.get_or_init(|| {
         let loaded = Ocr::load(&model_paths)
@@ -77,7 +79,7 @@ pub fn recognize(paths: &Paths, bytes: &[u8]) -> Result<String> {
         bail!("OCR models unavailable");
     };
 
-    ocr.recognize_bytes(bytes)
+    ocr.recognize_rgb(image)
 }
 
 struct Ocr {
@@ -127,11 +129,7 @@ impl Ocr {
         })
     }
 
-    fn recognize_bytes(&mut self, bytes: &[u8]) -> Result<String> {
-        let image = image::load_from_memory(bytes)
-            .context("decoding capture")?
-            .to_rgb8();
-
+    fn recognize_rgb(&mut self, image: RgbImage) -> Result<String> {
         let (input, resized_w, resized_h, scale_x, scale_y) = det_input(&image);
         let boxes = {
             let tensor =
@@ -150,6 +148,15 @@ impl Ocr {
             }
             let out_h = shape[2] as usize;
             let out_w = shape[3] as usize;
+            let plane = out_w
+                .checked_mul(out_h)
+                .context("detector output size overflow")?;
+            if plane == 0 || probability.len() < plane {
+                bail!(
+                    "detector output has {} values for a {out_w}x{out_h} map",
+                    probability.len()
+                );
+            }
             find_boxes(
                 probability,
                 out_w,
@@ -205,6 +212,15 @@ impl Ocr {
             bail!(
                 "recognizer classes {classes} do not match dictionary {}",
                 self.dict.len()
+            );
+        }
+        let total = steps
+            .checked_mul(classes)
+            .context("recognizer output size overflow")?;
+        if steps == 0 || logits.len() < total {
+            bail!(
+                "recognizer output has {} values for {steps} steps of {classes}",
+                logits.len()
             );
         }
 
@@ -284,7 +300,7 @@ struct Rect {
     height: u32,
 }
 
-fn ensure_ort_dylib_path() {
+pub fn ensure_ort_dylib_path() {
     if std::env::var_os("ORT_DYLIB_PATH").is_some() {
         return;
     }

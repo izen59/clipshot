@@ -40,7 +40,7 @@ if ! printf '%s  %s\n' "$LLAMA_SHA" "$tmp/$ARCHIVE" | sha256sum -c --status; the
 fi
 
 tar -xzf "$tmp/$ARCHIVE" -C "$tmp"
-server="$(find "$tmp" -maxdepth 3 -type f -name llama-server | head -1)"
+server="$(find "$tmp" -maxdepth 3 -type f -name llama-server -print -quit)"
 if [ -z "$server" ]; then
   echo "llama-server not found in archive" >&2
   exit 1

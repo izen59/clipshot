@@ -48,7 +48,7 @@ pub enum UiCommand {
         state: EmbeddingState,
     },
     VlmResult {
-        id: i64,
+        item: Item,
         action: ImageAction,
         text: String,
     },
@@ -119,8 +119,13 @@ pub struct AppHandle {
     vlm_action_active: Arc<AtomicBool>,
     captioning: Arc<AtomicBool>,
     caption_epoch: Arc<AtomicU64>,
+    caption_cursor: Arc<AtomicU64>,
     caption_notify: Arc<Notify>,
     caption_attempted: Arc<Mutex<HashSet<i64>>>,
+    caption_task_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises clipboard pulls so two fast copies cannot interleave their
+    /// OCR/DB work or commit out of order.
+    ingest_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppHandle {
@@ -153,8 +158,11 @@ impl AppHandle {
             vlm_action_active: Arc::new(AtomicBool::new(false)),
             captioning: Arc::new(AtomicBool::new(false)),
             caption_epoch: Arc::new(AtomicU64::new(0)),
+            caption_cursor: Arc::new(AtomicU64::new(0)),
             caption_notify: Arc::new(Notify::new()),
             caption_attempted: Arc::new(Mutex::new(HashSet::new())),
+            caption_task_lock: Arc::new(tokio::sync::Mutex::new(())),
+            ingest_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -210,6 +218,10 @@ impl AppHandle {
         if enabled {
             self.clear_caption_attempts();
             self.notify_caption_worker();
+        } else {
+            // Invalidate any caption already being generated so turning the
+            // feature off cannot add a new description afterwards.
+            self.caption_epoch.fetch_add(1, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -245,7 +257,7 @@ impl AppHandle {
         let handle = self.clone();
         self.runtime.spawn(async move {
             let started = Instant::now();
-            let result: anyhow::Result<String> = async {
+            let result: anyhow::Result<(Item, String)> = async {
                 let item = handle
                     .db
                     .items_by_ids(&[id])?
@@ -255,25 +267,26 @@ impl AppHandle {
                 if item.kind != "image" {
                     bail!("not an image row");
                 }
-                let path = item.path.context("image row has no stored file")?;
+                let path = item.path.clone().context("image row has no stored file")?;
                 let read_path = path.clone();
                 let bytes = tokio::task::spawn_blocking(move || std::fs::read(&read_path))
                     .await
                     .map_err(|error| anyhow::anyhow!("image read task failed: {error}"))??;
                 let mime = crate::vlm::mime_for_path(std::path::Path::new(&path));
-                handle.vlm.run(action, &bytes, mime).await
+                let text = handle.vlm.run(action, &bytes, mime).await?;
+                Ok((item, text))
             }
             .await;
 
             handle.vlm_action_active.store(false, Ordering::SeqCst);
             match result {
-                Ok(text) => {
+                Ok((item, text)) => {
                     eprintln!(
                         "clipshot: VLM {} for item {id} in {} ms",
                         action.label(),
                         started.elapsed().as_millis()
                     );
-                    handle.send(UiCommand::VlmResult { id, action, text });
+                    handle.send(UiCommand::VlmResult { item, action, text });
                 }
                 Err(error) => {
                     eprintln!(
@@ -294,6 +307,7 @@ impl AppHandle {
         if let Ok(mut attempted) = self.caption_attempted.lock() {
             attempted.clear();
         }
+        self.caption_cursor.store(0, Ordering::SeqCst);
     }
 
     fn notify_caption_worker(&self) {
@@ -311,33 +325,41 @@ impl AppHandle {
                     && handle.vlm_ready()
                 {
                     let sparse = !handle.vlm_caption_all.load(Ordering::SeqCst);
+                    let after = handle.caption_cursor.load(Ordering::SeqCst) as i64;
                     let pending = handle
                         .db
-                        .images_missing_caption(
-                            MAX_IMAGE_ITEMS as u32,
-                            sparse,
-                            CAPTION_PROMPT_VERSION,
-                        )
+                        .images_missing_caption_after(64, sparse, CAPTION_PROMPT_VERSION, after)
                         .unwrap_or_default();
-                    let attempted = handle
-                        .caption_attempted
-                        .lock()
-                        .map(|set| set.clone())
-                        .unwrap_or_default();
-                    let item = pending
-                        .into_iter()
-                        .find(|item| !attempted.contains(&item.id));
+                    if pending.is_empty() {
+                        // Reached the end of the current history; start over so
+                        // newly copied images and retries are seen next round.
+                        handle.caption_cursor.store(0, Ordering::SeqCst);
+                    } else {
+                        if let Some(last) = pending.last() {
+                            handle
+                                .caption_cursor
+                                .store(last.id as u64, Ordering::SeqCst);
+                        }
+                        let attempted = handle
+                            .caption_attempted
+                            .lock()
+                            .map(|set| set.clone())
+                            .unwrap_or_default();
+                        let item = pending
+                            .into_iter()
+                            .find(|item| !attempted.contains(&item.id));
 
-                    if let Some(item) = item {
-                        match handle.caption_one(&item).await {
-                            Ok(()) => {
-                                handle.send(UiCommand::CaptionIndexed { id: item.id });
-                                continue;
-                            }
-                            Err(error) => {
-                                eprintln!("clipshot: caption item {} failed: {error}", item.id);
-                                if let Ok(mut attempted) = handle.caption_attempted.lock() {
-                                    attempted.insert(item.id);
+                        if let Some(item) = item {
+                            match handle.caption_one(&item).await {
+                                Ok(()) => {
+                                    handle.send(UiCommand::CaptionIndexed { id: item.id });
+                                    continue;
+                                }
+                                Err(error) => {
+                                    eprintln!("clipshot: caption item {} failed: {error}", item.id);
+                                    if let Ok(mut attempted) = handle.caption_attempted.lock() {
+                                        attempted.insert(item.id);
+                                    }
                                 }
                             }
                         }
@@ -353,7 +375,20 @@ impl AppHandle {
     }
 
     async fn caption_one(&self, item: &ReindexItem) -> anyhow::Result<()> {
+        // The worker and a Settings batch can select the same image. Serialize
+        // and re-check after taking the lock so only one model call happens.
+        let _task = self.caption_task_lock.lock().await;
+        if self
+            .db
+            .caption_is_current(item.id, CAPTION_PROMPT_VERSION)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
         let epoch = self.caption_epoch.load(Ordering::SeqCst);
+        if !self.captions_enabled() {
+            bail!("captions are disabled");
+        }
         let path = item.path.as_deref().context("image path missing")?;
         let read_path = path.to_owned();
         let bytes = tokio::task::spawn_blocking(move || std::fs::read(&read_path))
@@ -367,13 +402,30 @@ impl AppHandle {
         self.db
             .set_caption(item.id, &caption, CAPTION_MODEL, CAPTION_PROMPT_VERSION)?;
 
+        // Clearing descriptions can race the model call. Remove our row if the
+        // epoch changed after the write; otherwise a cleared caption could
+        // reappear.
+        if self.caption_epoch.load(Ordering::SeqCst) != epoch {
+            let _ = self.db.remove_caption_if(item.id, &caption);
+            bail!("caption generation was cleared");
+        }
+
         match self.infer.embed_document(&caption).await {
             Ok(vector) => {
-                if let Err(error) = self.db.set_caption_vector(item.id, &vector) {
-                    eprintln!(
+                if self.caption_epoch.load(Ordering::SeqCst) != epoch {
+                    let _ = self.db.remove_caption_if(item.id, &caption);
+                    bail!("caption generation was cleared");
+                }
+                match self.db.set_caption_vector(item.id, &caption, &vector) {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!(
+                        "clipshot: caption vector for item {} skipped (caption was cleared or changed)",
+                        item.id
+                    ),
+                    Err(error) => eprintln!(
                         "clipshot: storing caption vector for item {} failed: {error}",
                         item.id
-                    );
+                    ),
                 }
             }
             Err(error) => eprintln!(
@@ -394,6 +446,13 @@ impl AppHandle {
             });
             return;
         }
+        if !self.captions_enabled() {
+            self.send_settings(SettingsEvent::Message {
+                text: "Enable Search descriptions before generating".to_owned(),
+                error: false,
+            });
+            return;
+        }
         if self.captioning.swap(true, Ordering::SeqCst) {
             self.send_settings(SettingsEvent::Message {
                 text: "Caption generation is already running".to_owned(),
@@ -407,21 +466,24 @@ impl AppHandle {
             let sparse = !handle.vlm_caption_all.load(Ordering::SeqCst);
             let total = handle
                 .db
-                .stats()
-                .map(|stats| stats.missing_captions)
+                .images_missing_caption_count(sparse, CAPTION_PROMPT_VERSION)
                 .unwrap_or(0)
                 .max(0) as usize;
-            let mut attempted = HashSet::new();
+            let mut cursor = 0i64;
             let mut done = 0usize;
             let mut added = 0usize;
             let mut failed = 0usize;
             let mut fatal = None;
 
             loop {
-                let pending = match handle.db.images_missing_caption(
-                    MAX_IMAGE_ITEMS as u32,
+                if !handle.captions_enabled() {
+                    break;
+                }
+                let pending = match handle.db.images_missing_caption_after(
+                    32,
                     sparse,
                     CAPTION_PROMPT_VERSION,
+                    cursor,
                 ) {
                     Ok(items) => items,
                     Err(error) => {
@@ -429,15 +491,12 @@ impl AppHandle {
                         break;
                     }
                 };
-                let next: Vec<ReindexItem> = pending
-                    .into_iter()
-                    .filter(|item| attempted.insert(item.id))
-                    .collect();
-                if next.is_empty() {
+                let Some(last_id) = pending.last().map(|item| item.id) else {
                     break;
-                }
+                };
+                cursor = last_id;
 
-                for item in next {
+                for item in pending {
                     match handle.caption_one(&item).await {
                         Ok(()) => added += 1,
                         Err(error) => {
@@ -473,6 +532,15 @@ impl AppHandle {
                 error: false,
             });
             return;
+        }
+
+        // Clearing should not be immediately undone by the background worker.
+        // Turning the feature off also makes the UI state honest; the user can
+        // enable it again (or press Generate) to rebuild descriptions.
+        if self.vlm_captions.load(Ordering::SeqCst) {
+            if let Err(error) = self.set_vlm_captions(false) {
+                eprintln!("clipshot: saving disabled captions failed: {error}");
+            }
         }
 
         let handle = self.clone();
@@ -708,15 +776,8 @@ impl AppHandle {
         let handle = self.clone();
         self.runtime.spawn(async move {
             let result: anyhow::Result<Vec<HotkeyBinding>> = async {
-                let connection = zbus::Connection::session().await?;
-                let proxy = zbus::Proxy::new(
-                    &connection,
-                    crate::EXT_SERVICE,
-                    crate::EXT_PATH,
-                    crate::EXT_IFACE,
-                )
-                .await?;
-                let bindings: Vec<(String, Vec<String>)> = proxy.call("GetHotkeys", &()).await?;
+                let bindings: Vec<(String, Vec<String>)> =
+                    extension_request("GetHotkeys", &()).await?;
                 Ok(bindings
                     .into_iter()
                     .map(|(name, accelerators)| HotkeyBinding { name, accelerators })
@@ -858,7 +919,14 @@ impl AppHandle {
             }
 
             let total = match handle.db.stats() {
-                Ok(stats) => stats.missing_vectors.max(0) as usize,
+                Ok(stats) => {
+                    let caption_vectors = handle
+                        .db
+                        .caption_vector_missing_count()
+                        .unwrap_or(0)
+                        .max(0) as usize;
+                    stats.missing_vectors.max(0) as usize + caption_vectors
+                }
                 Err(error) => {
                     handle.reindexing.store(false, Ordering::SeqCst);
                     handle.send_settings(SettingsEvent::Message {
@@ -871,29 +939,26 @@ impl AppHandle {
                 }
             };
 
-            let mut attempted = HashSet::new();
+            let mut cursor = 0i64;
             let mut done = 0usize;
             let mut indexed = 0usize;
             let mut failed = 0usize;
             let mut fatal = None;
 
             loop {
-                let pending = match handle.db.missing_vector_items(16) {
+                let pending = match handle.db.missing_vector_items_after(16, cursor) {
                     Ok(items) => items,
                     Err(error) => {
                         fatal = Some(format!("Could not read pending items: {error}"));
                         break;
                     }
                 };
-                let next: Vec<ReindexItem> = pending
-                    .into_iter()
-                    .filter(|item| attempted.insert(item.id))
-                    .collect();
-                if next.is_empty() {
+                let Some(last_id) = pending.last().map(|item| item.id) else {
                     break;
-                }
+                };
+                cursor = last_id;
 
-                for item in next {
+                for item in pending {
                     handle.begin_embedding(item.id);
                     let result = embed_reindex_item(&handle.infer, &item).await;
                     match result {
@@ -939,6 +1004,56 @@ impl AppHandle {
                         total: total.max(done),
                         failed,
                     });
+                }
+            }
+
+            if fatal.is_none() {
+                let mut caption_cursor = 0i64;
+                loop {
+                    let pending = match handle
+                        .db
+                        .caption_vector_candidates(16, caption_cursor)
+                    {
+                        Ok(items) => items,
+                        Err(error) => {
+                            fatal = Some(format!("Could not read caption vectors: {error}"));
+                            break;
+                        }
+                    };
+                    let Some(last_id) = pending.last().map(|(id, _)| *id) else {
+                        break;
+                    };
+                    caption_cursor = last_id;
+
+                    for (id, text) in pending {
+                        match handle.infer.embed_document(&text).await {
+                            Ok(vector) => match handle.db.set_caption_vector(id, &text, &vector) {
+                                Ok(true) => indexed += 1,
+                                Ok(false) => eprintln!(
+                                    "clipshot: reindex caption vector for item {id} skipped (caption changed or was cleared)"
+                                ),
+                                Err(error) => {
+                                    eprintln!(
+                                        "clipshot: reindex storing caption vector for item {id} failed: {error}"
+                                    );
+                                    failed += 1;
+                                }
+                            },
+                            Err(error) => {
+                                eprintln!(
+                                    "clipshot: reindex caption embedding for item {id} failed: {error}"
+                                );
+                                failed += 1;
+                            }
+                        }
+
+                        done += 1;
+                        handle.send_settings(SettingsEvent::ReindexProgress {
+                            done,
+                            total: total.max(done),
+                            failed,
+                        });
+                    }
                 }
             }
 
@@ -1095,12 +1210,40 @@ impl AppHandle {
         });
     }
 
-    /// Copy a PNG to the clipboard through the extension. This is a normal
-    /// clipboard copy: the manager will observe it and dedupe or add a row.
-    pub fn copy_image(&self, png: Vec<u8>) {
+    /// Copy image bytes to the clipboard through the extension. A full original
+    /// keeps its bytes/format so the manager dedupes it; an older extension that
+    /// lacks `SetClipboardImageMime` gets a PNG fallback instead of a broken
+    /// MIME. This is a normal clipboard copy: the manager will observe it.
+    pub fn copy_image(&self, image: Vec<u8>, mime: &'static str) {
         let handle = self.clone();
         self.runtime.spawn(async move {
-            match handle.set_clipboard_image(&png).await {
+            let result: anyhow::Result<()> = async {
+                if mime == "image/png" {
+                    return handle.set_clipboard_image(&image).await;
+                }
+                match handle.set_clipboard_image_mime(&image, mime).await {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        // The resident extension may still be the pre-1.6.2
+                        // build until the next logout. Convert instead of
+                        // advertising the wrong MIME.
+                        eprintln!(
+                            "clipshot: image MIME path unavailable ({error}); converting to PNG"
+                        );
+                        let bytes = image.clone();
+                        let png = tokio::task::spawn_blocking(move || {
+                            crate::image_edit::png_from_memory(&bytes)
+                        })
+                        .await
+                        .map_err(|error| anyhow::anyhow!("PNG fallback task failed: {error}"))?
+                        .map_err(anyhow::Error::msg)?;
+                        handle.set_clipboard_image(&png).await
+                    }
+                }
+            }
+            .await;
+
+            match result {
                 Ok(()) => handle.send(UiCommand::Toast("Image copied".to_owned())),
                 Err(error) => {
                     eprintln!("clipshot: copy image failed: {error}");
@@ -1116,7 +1259,9 @@ impl AppHandle {
 
     fn mark_written(&self, text: &str) {
         if let Ok(mut slot) = self.last_written.lock() {
-            *slot = Some((text.to_owned(), Instant::now()));
+            // Keep only a hash: the copied text may be a secret and must not
+            // stay resident in the app after the clipboard write finishes.
+            *slot = Some((crate::db::sha256_hex(text.as_bytes()), Instant::now()));
         }
     }
 
@@ -1126,10 +1271,11 @@ impl AppHandle {
         let Ok(mut slot) = self.last_written.lock() else {
             return false;
         };
-        let Some((value, at)) = slot.as_ref() else {
+        let Some((hash, at)) = slot.as_ref() else {
             return false;
         };
-        let matched = value == text && at.elapsed() < Duration::from_secs(2);
+        let incoming = crate::db::sha256_hex(text.as_bytes());
+        let matched = hash == &incoming && at.elapsed() < Duration::from_secs(2);
         *slot = None;
         matched
     }
@@ -1139,9 +1285,7 @@ impl AppHandle {
         mode: CaptureMode,
         bytes: Vec<u8>,
     ) -> anyhow::Result<()> {
-        let (width, height) = image::load_from_memory(&bytes)
-            .map(|image| (image.width(), image.height()))
-            .unwrap_or((0, 0));
+        let (width, height) = crate::image_edit::dimensions_from_memory(&bytes).unwrap_or((0, 0));
         let timestamp = self
             .db
             .local_timestamp()
@@ -1190,6 +1334,7 @@ impl AppHandle {
         }
 
         let (id, is_new) = self.db.insert_text(&text, None)?;
+        self.mark_written(&text);
         self.set_clipboard_text(&text).await?;
         eprintln!(
             "clipshot: stored OCR text {id} (new={is_new}, bytes={}, ocr_ms={ocr_ms})",
@@ -1214,31 +1359,36 @@ impl AppHandle {
     ) -> anyhow::Result<()> {
         let started = Instant::now();
         let sha256 = crate::db::sha256_hex(&bytes);
+
+        // Decode once, then reuse the pixels for the thumbnail and OCR. A
+        // corrupt or unsupported payload fails before the managed copy is
+        // written, so it cannot leave an orphan file.
+        let worker_bytes = bytes.clone();
+        let paths = self.paths.clone();
+        let (thumbnail, text, ocr_ms) = tokio::task::spawn_blocking(
+            move || -> anyhow::Result<(Vec<u8>, Option<String>, u128)> {
+                let image = image::load_from_memory(&worker_bytes)
+                    .context("decoding clipboard image")?
+                    .to_rgb8();
+                let thumbnail = make_thumbnail_from_rgb(&image)?;
+                let ocr_started = Instant::now();
+                let text = match crate::ocr::recognize_image(&paths, image) {
+                    Ok(text) if !text.trim().is_empty() => Some(text),
+                    Ok(_) => None,
+                    Err(error) => {
+                        eprintln!("clipshot: OCR unavailable: {error}");
+                        None
+                    }
+                };
+                Ok((thumbnail, text, ocr_started.elapsed().as_millis()))
+            },
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("thumbnail/OCR task failed: {error}"))??;
+
         let stored = self.store_clipboard_image(&sha256, &bytes, format)?;
         let path = stored.path;
         let mime = stored.mime;
-
-        let thumb_bytes = bytes.clone();
-        let thumbnail = tokio::task::spawn_blocking(move || make_thumbnail(&thumb_bytes))
-            .await
-            .map_err(|error| anyhow::anyhow!("thumbnail task failed: {error}"))??;
-
-        let paths = self.paths.clone();
-        let ocr_bytes = bytes.clone();
-        let ocr_started = Instant::now();
-        let ocr_result =
-            tokio::task::spawn_blocking(move || crate::ocr::recognize(&paths, &ocr_bytes))
-                .await
-                .map_err(|error| anyhow::anyhow!("OCR task failed: {error}"))?;
-        let ocr_ms = ocr_started.elapsed().as_millis();
-        let text = match ocr_result {
-            Ok(text) if !text.trim().is_empty() => Some(text),
-            Ok(_) => None,
-            Err(error) => {
-                eprintln!("clipshot: OCR unavailable: {error}");
-                None
-            }
-        };
 
         let source = if source_app.is_empty() {
             None
@@ -1246,13 +1396,19 @@ impl AppHandle {
             Some(source_app)
         };
         let path_text = path.to_string_lossy().into_owned();
-        let (id, is_new) = self.db.insert_image(
+        let (id, is_new) = match self.db.insert_image(
             &sha256,
             Some(&thumbnail),
             text.as_deref(),
             source,
             Some(&path_text),
-        )?;
+        ) {
+            Ok(row) => row,
+            Err(error) => {
+                remove_managed_image(&self.paths, &path_text);
+                return Err(error);
+            }
+        };
 
         eprintln!(
             "clipshot: stored clipboard image {id} (new={is_new}, format={format}, {mime}, bytes={}, ocr={}, ocr_ms={ocr_ms}, ingest_ms={})",
@@ -1280,7 +1436,8 @@ impl AppHandle {
         bytes: &[u8],
         declared_format: &str,
     ) -> anyhow::Result<StoredImage> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         let (extension, mime) = image_kind(bytes, declared_format)?;
         let dir = self.paths.images_dir();
@@ -1288,14 +1445,37 @@ impl AppHandle {
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
 
         let path = dir.join(format!("{sha256}.{extension}"));
-        if path
+        let complete = path
             .metadata()
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false)
-        {
+            .map(|metadata| metadata.len() == bytes.len() as u64)
+            .unwrap_or(false);
+        if complete {
             return Ok(StoredImage { path, mime });
         }
-        std::fs::write(&path, bytes)?;
+
+        // Write and fsync a private temporary file, then rename it into place.
+        // A crash or a failed write cannot leave a partial file that later
+        // looks like a valid managed copy.
+        let temporary = dir.join(format!("{sha256}.{extension}.tmp"));
+        let write = (|| -> anyhow::Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = write {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::rename(&temporary, &path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.into());
+        }
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         Ok(StoredImage { path, mime })
     }
@@ -1315,27 +1495,71 @@ impl AppHandle {
             .iter()
             .map(|row| managed_size(&self.paths, row.path.as_deref()))
             .sum();
-        if count <= MAX_IMAGE_ITEMS && bytes <= MAX_IMAGE_STORE_BYTES {
-            return;
+
+        if count > MAX_IMAGE_ITEMS || bytes > MAX_IMAGE_STORE_BYTES {
+            let mut removed = 0usize;
+            for row in rows {
+                if count <= MAX_IMAGE_ITEMS && bytes <= MAX_IMAGE_STORE_BYTES {
+                    break;
+                }
+                let size = managed_size(&self.paths, row.path.as_deref());
+                if let Err(error) = self.forget(row.id) {
+                    eprintln!("clipshot: pruning image {} failed: {error}", row.id);
+                    continue;
+                }
+                count = count.saturating_sub(1);
+                bytes = bytes.saturating_sub(size);
+                removed += 1;
+            }
+
+            if removed > 0 {
+                eprintln!("clipshot: pruned {removed} old image(s); {count} remain, {bytes} bytes");
+            }
         }
 
+        self.remove_orphan_images();
+    }
+
+    /// Delete managed files no row references. A failed thumbnail/insert or a
+    /// crash between write and commit would otherwise leak storage forever.
+    fn remove_orphan_images(&self) {
+        let Ok(rows) = self.db.image_rows() else {
+            return;
+        };
+        let referenced: HashSet<std::path::PathBuf> = rows
+            .iter()
+            .filter_map(|row| row.path.as_deref())
+            .map(std::path::PathBuf::from)
+            .collect();
+
+        let Ok(entries) = std::fs::read_dir(self.paths.images_dir()) else {
+            return;
+        };
         let mut removed = 0usize;
-        for row in rows {
-            if count <= MAX_IMAGE_ITEMS && bytes <= MAX_IMAGE_STORE_BYTES {
-                break;
-            }
-            let size = managed_size(&self.paths, row.path.as_deref());
-            if let Err(error) = self.forget(row.id) {
-                eprintln!("clipshot: pruning image {} failed: {error}", row.id);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+            {
                 continue;
             }
-            count = count.saturating_sub(1);
-            bytes = bytes.saturating_sub(size);
-            removed += 1;
+            if path.extension().and_then(|extension| extension.to_str()) == Some("tmp") {
+                continue;
+            }
+            if !managed_image_name(&path) {
+                continue;
+            }
+            if referenced.contains(&path) {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
         }
-
         if removed > 0 {
-            eprintln!("clipshot: pruned {removed} old image(s); {count} remain, {bytes} bytes");
+            eprintln!("clipshot: removed {removed} unreferenced image file(s)");
         }
     }
 
@@ -1347,6 +1571,11 @@ impl AppHandle {
         let paths = self.db.forget_many(ids)?;
         for id in ids {
             self.clear_embedding(*id);
+        }
+        if let Ok(mut attempted) = self.caption_attempted.lock() {
+            for id in ids {
+                attempted.remove(id);
+            }
         }
         for path in paths {
             remove_managed_image(&self.paths, &path);
@@ -1395,43 +1624,20 @@ impl AppHandle {
     }
 
     async fn set_clipboard_text(&self, text: &str) -> anyhow::Result<()> {
-        let connection = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(
-            &connection,
-            crate::EXT_SERVICE,
-            crate::EXT_PATH,
-            crate::EXT_IFACE,
-        )
-        .await?;
-        let _: () = proxy.call("SetClipboardText", &(text.to_owned(),)).await?;
-        Ok(())
+        extension_call("SetClipboardText", &(text.to_owned(),)).await
     }
 
-    async fn set_clipboard_image(&self, png: &[u8]) -> anyhow::Result<()> {
-        let connection = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(
-            &connection,
-            crate::EXT_SERVICE,
-            crate::EXT_PATH,
-            crate::EXT_IFACE,
-        )
-        .await?;
-        let _: () = proxy.call("SetClipboardImage", &(png.to_vec(),)).await?;
-        Ok(())
+    async fn set_clipboard_image(&self, image: &[u8]) -> anyhow::Result<()> {
+        extension_call("SetClipboardImage", &(image.to_vec(),)).await
+    }
+
+    async fn set_clipboard_image_mime(&self, image: &[u8], mime: &str) -> anyhow::Result<()> {
+        extension_call("SetClipboardImageMime", &(image.to_vec(), mime.to_owned())).await
     }
 
     /// Ask the extension to play the shutter sound and show a short preview.
     async fn show_screenshot_feedback(&self, png: &[u8]) -> anyhow::Result<()> {
-        let connection = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(
-            &connection,
-            crate::EXT_SERVICE,
-            crate::EXT_PATH,
-            crate::EXT_IFACE,
-        )
-        .await?;
-        let _: () = proxy.call("ScreenshotFeedback", &(png.to_vec(),)).await?;
-        Ok(())
+        extension_call("ScreenshotFeedback", &(png.to_vec(),)).await
     }
 
     pub async fn search(
@@ -1525,9 +1731,9 @@ impl AppHandle {
     }
 }
 
-/// Embed one row for a settings reindex, preferring the managed image bytes
+/// Embed one row for a reindex/backfill, preferring the managed image bytes
 /// and falling back to stored text/OCR when the image is gone or unreadable.
-async fn embed_reindex_item(infer: &Infer, item: &ReindexItem) -> anyhow::Result<Vec<f32>> {
+pub async fn embed_reindex_item(infer: &Infer, item: &ReindexItem) -> anyhow::Result<Vec<f32>> {
     if item.kind == "image" {
         if let Some(path) = item.path.as_deref() {
             match std::fs::read(path) {
@@ -1535,17 +1741,17 @@ async fn embed_reindex_item(infer: &Infer, item: &ReindexItem) -> anyhow::Result
                     Ok((_, mime)) => match infer.embed_image(&bytes, &mime).await {
                         Ok(vector) => return Ok(vector),
                         Err(error) => eprintln!(
-                            "clipshot: reindex image {} embedding failed ({error}); using OCR text",
+                            "clipshot: indexing image {} embedding failed ({error}); using OCR text",
                             item.id
                         ),
                     },
                     Err(error) => eprintln!(
-                        "clipshot: reindex image {} is unreadable ({error}); using OCR text",
+                        "clipshot: indexing image {} is unreadable ({error}); using OCR text",
                         item.id
                     ),
                 },
                 Err(error) => eprintln!(
-                    "clipshot: reindex could not read image {} ({error}); using OCR text",
+                    "clipshot: could not read image {} for indexing ({error}); using OCR text",
                     item.id
                 ),
             }
@@ -1559,12 +1765,24 @@ async fn embed_reindex_item(infer: &Infer, item: &ReindexItem) -> anyhow::Result
     infer.embed_document(text).await
 }
 
-/// Call a method on the extension service with a fresh short-lived proxy.
+/// Call a method on the extension service that returns no value.
 async fn extension_call<B>(method: &str, body: &B) -> anyhow::Result<()>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
-    let connection = zbus::Connection::session().await?;
+    extension_request::<(), B>(method, body).await
+}
+
+/// Call a method on the extension service and deserialize its reply.
+async fn extension_request<R, B>(method: &str, body: &B) -> anyhow::Result<R>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+{
+    let connection = zbus::connection::Builder::session()?
+        .method_timeout(Duration::from_secs(30))
+        .build()
+        .await?;
     let proxy = zbus::Proxy::new(
         &connection,
         crate::EXT_SERVICE,
@@ -1572,8 +1790,7 @@ where
         crate::EXT_IFACE,
     )
     .await?;
-    let _: () = proxy.call(method, body).await?;
-    Ok(())
+    Ok(proxy.call(method, body).await?)
 }
 
 /// Resolve an embedding task without leaving a stale "indexing" entry when the
@@ -1660,6 +1877,20 @@ fn managed_size(paths: &Paths, path: Option<&str>) -> u64 {
         .unwrap_or(0)
 }
 
+/// Only files clipshot itself names (`<64 hex>.<ext>`) are eligible for
+/// orphan cleanup. A user-saved file in the images directory is left alone.
+fn managed_image_name(path: &std::path::Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let valid_stem = stem.len() == 64 && stem.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let valid_extension = matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("png" | "jpg" | "jpeg" | "webp" | "bmp")
+    );
+    valid_stem && valid_extension
+}
+
 fn remove_managed_image(paths: &Paths, path: &str) {
     if !std::path::Path::new(path).starts_with(paths.images_dir()) {
         return;
@@ -1671,11 +1902,10 @@ fn remove_managed_image(paths: &Paths, path: &str) {
     }
 }
 
-fn make_thumbnail(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let image = image::load_from_memory(bytes)?;
-    let thumbnail = image.thumbnail(320, 320);
+fn make_thumbnail_from_rgb(image: &image::RgbImage) -> anyhow::Result<Vec<u8>> {
+    let thumbnail = image::imageops::thumbnail(image, 320, 320);
     let mut out = Vec::new();
-    thumbnail.write_to(
+    image::DynamicImage::ImageRgb8(thumbnail).write_to(
         &mut std::io::Cursor::new(&mut out),
         image::ImageFormat::WebP,
     )?;
@@ -1683,29 +1913,11 @@ fn make_thumbnail(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
 }
 
 async fn call_extension_paste(text: &str) -> anyhow::Result<()> {
-    let connection = zbus::Connection::session().await?;
-    let proxy = zbus::Proxy::new(
-        &connection,
-        crate::EXT_SERVICE,
-        crate::EXT_PATH,
-        crate::EXT_IFACE,
-    )
-    .await?;
-    let _: () = proxy.call("Paste", &(text.to_owned(),)).await?;
-    Ok(())
+    extension_call("Paste", &(text.to_owned(),)).await
 }
 
 async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Result<()> {
-    let connection = zbus::Connection::session().await?;
-    let proxy = zbus::Proxy::new(
-        &connection,
-        crate::EXT_SERVICE,
-        crate::EXT_PATH,
-        crate::EXT_IFACE,
-    )
-    .await?;
-
-    let formats: Vec<String> = proxy.call("GetClipboardFormats", &()).await?;
+    let formats: Vec<String> = extension_request("GetClipboardFormats", &()).await?;
     if formats
         .iter()
         .any(|format| format == "x-kde-passwordManagerHint")
@@ -1733,24 +1945,26 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
                 .map(String::as_str)
         })
     {
-        let bytes: Vec<u8> = proxy
-            .call("GetClipboardData", &(format.to_owned(),))
-            .await?;
+        let bytes: Vec<u8> = extension_request("GetClipboardData", &(format.to_owned(),)).await?;
         if bytes.is_empty() {
-            return Ok(());
-        }
-        if bytes.len() > handle.filter.max_image_bytes() {
+            // No image bytes; a text representation may still be available.
+        } else if bytes.len() > handle.filter.max_image_bytes() {
             eprintln!(
                 "clipshot: dropped clipboard image ({} bytes exceeds {} limit)",
                 bytes.len(),
                 handle.filter.max_image_bytes()
             );
             return Ok(());
+        } else if let Err(error) = image_kind(&bytes, format) {
+            // An SVG or another unsupported image may still offer a useful
+            // text representation; fall through instead of dropping the copy.
+            eprintln!("clipshot: unsupported clipboard image ({error}); trying text");
+        } else {
+            handle
+                .ingest_clipboard_image(bytes, format, &source_app)
+                .await?;
+            return Ok(());
         }
-        handle
-            .ingest_clipboard_image(bytes, format, &source_app)
-            .await?;
-        return Ok(());
     }
 
     let Some(format) = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
@@ -1761,7 +1975,7 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
         return Ok(());
     };
 
-    let bytes: Vec<u8> = proxy.call("GetClipboardData", &(format,)).await?;
+    let bytes: Vec<u8> = extension_request("GetClipboardData", &(format,)).await?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     if text.trim().is_empty() {
         return Ok(());
@@ -1831,6 +2045,10 @@ mod tests {
 
         handle.set_idle_minutes(7).unwrap();
         assert_eq!(handle.idle_minutes(), 7);
+        handle.mark_written("clipshot self write");
+        assert!(handle.is_self_write("clipshot self write"));
+        assert!(!handle.is_self_write("clipshot self write"));
+        assert!(!handle.is_self_write("unrelated text"));
         let saved = crate::secrets::load_config(&paths.config_path).unwrap();
         assert_eq!(saved.llama_idle_minutes, 7);
         assert_eq!(
@@ -1850,12 +2068,8 @@ mod tests {
         let image = image::RgbImage::from_fn(120, 60, |x, y| {
             image::Rgb([(x % 255) as u8, (y % 255) as u8, 80])
         });
-        let mut png = Vec::new();
-        image
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
 
-        let thumbnail = make_thumbnail(&png).unwrap();
+        let thumbnail = make_thumbnail_from_rgb(&image).unwrap();
         assert!(!thumbnail.is_empty());
         let decoded = image::load_from_memory(&thumbnail).unwrap();
         assert!(decoded.width() <= 320 && decoded.height() <= 320);
@@ -1882,6 +2096,23 @@ mod tests {
         assert_eq!(image_kind(&jpeg, "image/png").unwrap().0, "jpg");
         assert_eq!(image_kind(&jpeg, "image/png").unwrap().1, "image/jpeg");
         assert!(image_kind(b"not an image", "image/svg+xml").is_err());
+    }
+
+    #[test]
+    fn orphan_cleanup_only_targets_manager_owned_names() {
+        let sha = "a".repeat(64);
+        assert!(managed_image_name(std::path::Path::new(&format!(
+            "/tmp/{sha}.png"
+        ))));
+        assert!(managed_image_name(std::path::Path::new(&format!(
+            "/tmp/{sha}.webp"
+        ))));
+        assert!(!managed_image_name(std::path::Path::new(
+            "/tmp/user-saved.png"
+        )));
+        assert!(!managed_image_name(std::path::Path::new(&format!(
+            "/tmp/{sha}.txt"
+        ))));
     }
 }
 
@@ -1983,7 +2214,13 @@ impl AppInterface {
         }
 
         let handle = self.handle.clone();
-        tokio::spawn(async move {
+        self.handle.runtime.spawn(async move {
+            // Pulls are serialised: a second copy must not run OCR against the
+            // same clipboard while the first is still being stored.
+            let _guard = handle.ingest_lock.lock().await;
+            if handle.paused() {
+                return;
+            }
             if let Err(error) = ingest_clipboard(&handle, source_app).await {
                 eprintln!("clipshot: clipboard ingest failed: {error}");
             }

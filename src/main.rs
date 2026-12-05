@@ -1,7 +1,6 @@
 mod ui;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,7 +19,7 @@ use clipshot::{infer, ocr};
 
 fn main() -> Result<()> {
     let args = Args::parse()?;
-    configure_onnxruntime();
+    ocr::ensure_ort_dylib_path();
     let paths = Paths::from_env()?;
 
     match args {
@@ -42,13 +41,16 @@ fn main() -> Result<()> {
 /// Open the history window. If the resident service is already running, ask it
 /// over D-Bus; otherwise start normally with the window visible.
 fn show_or_run(paths: Paths) -> Result<()> {
-    if show_running().is_ok() {
+    if show_running()? {
         return Ok(());
     }
     run(paths, false)
 }
 
-fn show_running() -> Result<()> {
+/// Returns true when a resident instance was asked to show its window. A
+/// failure while the bus name is owned is reported instead of starting a
+/// duplicate process that cannot own the name.
+fn show_running() -> Result<bool> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -59,6 +61,12 @@ fn show_running() -> Result<()> {
             .method_timeout(std::time::Duration::from_secs(2))
             .build()
             .await?;
+        let bus = zbus::fdo::DBusProxy::new(&connection).await?;
+        let name = zbus::names::BusName::try_from(clipshot::APP_ID)
+            .context("invalid clipshot bus name")?;
+        if !bus.name_has_owner(name).await? {
+            return Ok(false);
+        }
         let proxy = zbus::Proxy::new(
             &connection,
             clipshot::APP_ID,
@@ -67,7 +75,7 @@ fn show_running() -> Result<()> {
         )
         .await?;
         let _: () = proxy.call("ShowHistory", &()).await?;
-        Ok(())
+        Ok(true)
     })
 }
 
@@ -216,22 +224,19 @@ fn backfill(paths: Paths) -> Result<()> {
 
     runtime.block_on(async {
         let result: Result<()> = async {
-            let mut attempted = HashSet::new();
+            let mut cursor = 0i64;
             let mut total = 0usize;
             let mut failed = 0usize;
 
             loop {
-                let pending = db.missing_vector_items(32)?;
-                let next: Vec<ReindexItem> = pending
-                    .into_iter()
-                    .filter(|item| attempted.insert(item.id))
-                    .collect();
-                if next.is_empty() {
+                let pending = db.missing_vector_items_after(32, cursor)?;
+                let Some(last_id) = pending.last().map(|item| item.id) else {
                     break;
-                }
+                };
+                cursor = last_id;
 
-                for item in next {
-                    match embed_backfill_item(&infer, &item).await {
+                for item in pending {
+                    match clipshot::dbus::embed_reindex_item(&infer, &item).await {
                         Ok(vector) => {
                             db.set_vector(item.id, &vector)?;
                             total += 1;
@@ -255,23 +260,21 @@ fn backfill(paths: Paths) -> Result<()> {
                         "clipshot: skipping image descriptions; run ./scripts/fetch-models.sh --vlm"
                     );
                 } else {
-                    let mut attempted = HashSet::new();
+                    let mut cursor = 0i64;
                     let mut captioned = 0usize;
                     let mut caption_failed = 0usize;
                     loop {
-                        let pending = db.images_missing_caption(
+                        let pending = db.images_missing_caption_after(
                             32,
                             !config.vlm_caption_all,
                             CAPTION_PROMPT_VERSION,
+                            cursor,
                         )?;
-                        let next: Vec<ReindexItem> = pending
-                            .into_iter()
-                            .filter(|item| attempted.insert(item.id))
-                            .collect();
-                        if next.is_empty() {
+                        let Some(last_id) = pending.last().map(|item| item.id) else {
                             break;
-                        }
-                        for item in next {
+                        };
+                        cursor = last_id;
+                        for item in pending {
                             match caption_backfill_item(&vlm, &infer, &db, &item).await {
                                 Ok(()) => {
                                     captioned += 1;
@@ -315,56 +318,27 @@ async fn caption_backfill_item(
 ) -> Result<()> {
     let path = item.path.as_deref().context("image has no stored file")?;
     let bytes = std::fs::read(path)?;
-    let caption = vlm.caption(&bytes, image_mime(path)).await?;
+    let mime = clipshot::vlm::mime_for_path(Path::new(path));
+    let caption = vlm.caption(&bytes, mime).await?;
     db.set_caption(item.id, &caption, CAPTION_MODEL, CAPTION_PROMPT_VERSION)?;
-    if let Ok(vector) = infer.embed_document(&caption).await {
-        if let Err(error) = db.set_caption_vector(item.id, &vector) {
-            eprintln!(
+    match infer.embed_document(&caption).await {
+        Ok(vector) => match db.set_caption_vector(item.id, &caption, &vector) {
+            Ok(true) => {}
+            Ok(false) => eprintln!(
+                "clipshot: caption vector for item {} skipped (caption missing)",
+                item.id
+            ),
+            Err(error) => eprintln!(
                 "clipshot: storing caption vector for item {} failed: {error}",
                 item.id
-            );
-        }
+            ),
+        },
+        Err(error) => eprintln!(
+            "clipshot: caption embedding unavailable for item {}: {error}",
+            item.id
+        ),
     }
     Ok(())
-}
-
-async fn embed_backfill_item(infer: &Infer, item: &ReindexItem) -> Result<Vec<f32>> {
-    if item.kind == "image" {
-        if let Some(path) = item.path.as_deref() {
-            match std::fs::read(path) {
-                Ok(bytes) => match infer.embed_image(&bytes, image_mime(path)).await {
-                    Ok(vector) => return Ok(vector),
-                    Err(error) => eprintln!(
-                        "clipshot: backfill image {} embedding failed ({error}); using OCR text",
-                        item.id
-                    ),
-                },
-                Err(error) => eprintln!(
-                    "clipshot: backfill could not read image {} ({error}); using OCR text",
-                    item.id
-                ),
-            }
-        }
-    }
-
-    let text = item
-        .text
-        .as_deref()
-        .context("item has no text or readable image file")?;
-    infer.embed_document(text).await
-}
-
-fn image_mime(path: &str) -> &'static str {
-    let extension = Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| extension.to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("bmp") => "image/bmp",
-        _ => "image/png",
-    }
 }
 
 fn doctor(paths: &Paths) -> Result<()> {
@@ -475,22 +449,6 @@ fn doctor(paths: &Paths) -> Result<()> {
     println!("database: {}", paths.db_path.display());
 
     Ok(())
-}
-
-fn configure_onnxruntime() {
-    if env::var_os("ORT_DYLIB_PATH").is_some() {
-        return;
-    }
-
-    for candidate in [
-        "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23",
-        "/usr/lib/libonnxruntime.so",
-    ] {
-        if Path::new(candidate).is_file() {
-            env::set_var("ORT_DYLIB_PATH", candidate);
-            return;
-        }
-    }
 }
 
 fn os_pretty_name() -> String {

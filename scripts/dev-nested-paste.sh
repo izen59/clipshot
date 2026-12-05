@@ -15,6 +15,8 @@ DISPLAY_NAME="wayland-$((RANDOM % 100 + 20))"
 SHELL_PID=""; APP_PID=""; TERM_PID=""
 cleanup() {
     [ -n "$TERM_PID" ] && kill "$TERM_PID" 2>/dev/null || true
+    # SIGTERM does not run Rust destructors; reap llama-server before the app.
+    [ -n "$APP_PID" ] && pkill -P "$APP_PID" 2>/dev/null || true
     [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
     [ -n "$SHELL_PID" ] && kill "$SHELL_PID" 2>/dev/null || true
     wait 2>/dev/null || true

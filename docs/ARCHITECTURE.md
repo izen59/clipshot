@@ -61,7 +61,8 @@ remains available over D-Bus for tests and future UI.
 | `GetClipboardFormats` | `-> as` | MIME types currently on the clipboard |
 | `GetClipboardData` | `(s) -> ay` | raw bytes for one MIME type |
 | `SetClipboardText` | `(s)` | set text via the shell's clipboard |
-| `SetClipboardImage` | `(ay)` | set image/png via the shell's clipboard |
+| `SetClipboardImage` | `(ay)` | set PNG/JPEG/WebP/BMP image bytes via the shell's clipboard (MIME sniffed) |
+| `SetClipboardImageMime` | `(ays)` | set image bytes with an explicit supported MIME (used for format-preserving full copies) |
 | `ScreenshotFeedback` | `(ay)` | play the shutter sound and show the temporary preview |
 | `Paste` | `(s)` | set text, restore target focus, inject paste |
 | `GetHotkeys` | `-> a(sas)` | current clipshot accelerators |
@@ -95,8 +96,9 @@ Self-copy suppression:
 - the extension skips notifying while it is setting **text** (paste/OCR result);
 - it deliberately does **not** suppress `SetClipboardImage`, because the manager must ingest a
   just-copied screenshot;
-- the app ignores a pulled text value equal to the text it just wrote, with a short expiry, so a
-  fast genuine user copy is not lost.
+- the app ignores a pulled text value whose SHA-256 equals the text it just wrote, with a short
+  expiry. It stores only that hash, never the copied text, so a fast genuine user copy is not
+  lost and the app does not retain clipboard contents in memory.
 
 Images are preferred when both are offered, because the clipboard manager is expected to show
 the picture. Screenshots advertise only `image/png`. Rich text without an image still takes the
@@ -145,12 +147,18 @@ a supported raster image (PNG/JPEG/WebP/BMP). Images win over text representatio
 1. SHA-256 over the exact clipboard bytes, dedupe;
 2. sniff the real format and write an independent copy to
    `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the original bytes and
-   extension. No hardlinks: the manager copy and `~/Pictures/clipshot` are fully independent;
-3. downscale a WebP thumbnail;
+   extension. The write goes to a private temporary file, is fsynced, and is renamed into place;
+   no hardlinks: the manager copy and `~/Pictures/clipshot` are fully independent;
+3. downscale a WebP thumbnail (the image is decoded once and the same pixels feed OCR);
 4. OCR for search and the explicit **Copy text (OCR)** action (`Item::display_text` renders
    image rows as `[image]`);
 5. insert the row (thumb, managed path, OCR text, source, hash);
-6. embed the image (OCR text is the vector fallback), prune old unpinned images, refresh the UI.
+6. embed the image (OCR text is the vector fallback), prune old unpinned images, remove
+   unreferenced manager-named files, refresh the UI.
+
+Clipboard pulls are serialized by a single ingest lock: two fast copies cannot interleave their
+OCR/database work or commit out of order. Only files named `<64 hex>.<ext>` are eligible for
+orphan cleanup, so a user-saved file in the images directory is never deleted.
 
 OCR actions use the same region overlay but stop at text: OCR → insert a text-only item →
 `SetClipboardText`. No image or thumbnail is saved/stored. Screenshots and OCR are deliberately
@@ -164,7 +172,8 @@ separate hotkeys/actions.
 4. Extension sets the clipboard through `Meta.SelectionSourceMemory`/`St.Clipboard`.
 5. Extension activates the recorded window and waits until focus is no longer clipshot.
 6. Extension injects the configured shortcut via
-   `Clutter.VirtualInputDevice` (timestamp `Clutter.get_current_event_time() * 1000`).
+   `Clutter.VirtualInputDevice` (a D-Bus-triggered paste has no current event, so the code uses
+   `GLib.get_monotonic_time()`, which is the microsecond epoch Clutter expects).
 
 Shift+Insert is the default: the nested key-catcher test proved it works, while Ctrl+V via
 keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the schema.
@@ -200,9 +209,10 @@ second navigation page, so there is no second window and no dialog stacking.
 - Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
   `pinned = 1`). The same predicate is passed into `search::hybrid_filtered` and applied again
   before rendering.
-- Search shows filtered FTS results immediately and starts a spinner. `request_search` runs the
-  hybrid search off the GTK thread and posts `SearchResults`/`SearchFailed` with a generation
-  tag, so stale answers are dropped.
+- Search shows filtered FTS results immediately and starts a spinner. The semantic query is
+  debounced for 140 ms, then `request_search` runs the hybrid search off the GTK thread and posts
+  `SearchResults`/`SearchFailed` with a generation tag, so typing does not queue one model
+  embedding per keystroke and stale answers are dropped.
 - Pin, forget, copy and pause use the same `AppHandle` paths as D-Bus. Copy calls
   `SetClipboardText` without restoring focus or pasting. Batch Forget goes through
   `Db::forget_many` in one transaction; Pin/Unpin uses `Db::set_pinned_many`. Refresh keeps all
@@ -219,9 +229,11 @@ second navigation page, so there is no second window and no dialog stacking.
   `image × zoom`; drag pans the scroll adjustments and the mouse wheel zooms. Crop mode overlays a
   `GtkFixed` selection on the picture, maps display coordinates back to source pixels, and offers
   Copy crop / Save crop. Copy goes through the normal `SetClipboardImage` path, so the manager
-  observes it; Save As uses `GtkFileDialog` and never writes over the manager-owned file. Image
-  rows also carry the **Extract with VLM** menu. Previews are pushed one level at a time, so a VLM
-  result returns to the image preview with Back. `ShowHistory`/Settings still pop to the list.
+  observes it; a full image keeps its original bytes and format (deduping by SHA), while a crop
+  is encoded as PNG and becomes a new row. Save As uses `GtkFileDialog` and never writes over the
+  manager-owned file. Image rows also carry the **Extract with VLM** menu. Previews are pushed
+  one level at a time, so a VLM result returns to the image preview with Back.
+  `ShowHistory`/Settings still pop to the list.
 - **More Info** is available from every row. `Db::item_details` supplies type, source/time,
   pinned state, ID, SHA-256, path, file size and image dimensions, vector dimensions, OCR
   character count, and—for images—the generated search description with model/prompt version
@@ -296,7 +308,9 @@ CREATE TABLE caption_vectors (
 Triggers keep `items_fts` in sync on insert/delete/text update. Captions have their own table,
 FTS index and vectors; clearing them never touches `items.text` or `vectors`. Dedupe is by
 SHA-256: a duplicate copy bumps `ts` and `source_app`, and repairs a missing/old path, OCR text or
-thumbnail instead of inserting another row. `Forget` (single or a multi-selection) deletes the
+thumbnail instead of inserting another row. Managed image files are written through a private
+temporary file and renamed; startup and post-ingest cleanup remove only unreferenced
+manager-named files (`<64 hex>.<ext>`). `Forget` (single or a multi-selection) deletes the
 rows in one transaction, along with the FTS entries, vectors, captions and manager-owned image
 copies; FTS triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never
 deleted. Batch Copy includes text rows only; image OCR is copied only through its explicit
@@ -314,7 +328,11 @@ image at all.
 - GTK main thread: window, command channel receiver, clipboard set during paste fallback.
 - Tokio runtime: zbus service, ingestion, embeddings, llama supervision.
 - DB: `Arc<Db>` with a `Mutex<Connection>`; operations are short and parameterised. Move long
-  work off the GTK thread when ingest/OCR grows.
+  work off the GTK thread when ingest/OCR grows. Clipboard pulls take a Tokio ingest lock so
+  their OCR and writes are serialized.
+- Both model children share one `ManagedServer` lifecycle helper (`infer.rs`): lazy start,
+  restart a dead child, health status, guarded idle stop, and explicit shutdown. The embedding
+  module adds its request guard; `vlm.rs` adds its one-generation request mutex.
 - `llama-server`: one child for embeddings, ephemeral port chosen by binding `127.0.0.1:0`,
   health-checked, and killed on a graceful exit. A SIGTERM can orphan the child; the next
   embedding request starts a fresh server. An idle monitor checks every 30 seconds and stops the
@@ -363,6 +381,11 @@ Measured on the target machine, not hard budgets:
 | VLM server start + model load | ~1 s; ~1.2 GB VRAM on the target GPU |
 | Screenshot save + clipboard + feedback | local D-Bus and disk; not separately benchmarked |
 | Cold start / popup / idle RSS | not formally benchmarked |
+
+The manager debounces the semantic query by 140 ms and caches decoded row thumbnails by item id,
+so typing and refreshes do not re-decode every thumbnail or queue an embedding per keystroke.
+Clipboard images are decoded once for both the thumbnail and OCR; large PNG copies reuse the
+stored bytes instead of re-encoding.
 
 The llama-server child is started lazily on the first embedding request and kept alive until the
 configured idle timeout stops it (default 10 minutes, `0` disables). The next embedding request

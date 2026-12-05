@@ -51,12 +51,13 @@ impl Paths {
 
     /// Create private directories. Safe to call repeatedly.
     pub fn ensure(&self) -> Result<()> {
+        let images_dir = self.images_dir();
         for dir in [
             &self.data_dir,
             &self.config_dir,
             &self.cache_dir,
             &self.runtime_dir,
-            &self.model_dir,
+            &images_dir,
         ] {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -66,6 +67,30 @@ impl Paths {
             // Enforce privacy even if the directory already existed.
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
                 .with_context(|| format!("securing {}", dir.display()))?;
+        }
+
+        // Models may live in a shared, read-only override; create the directory
+        // but only tighten permissions when it is inside our private data dir.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.model_dir)
+            .with_context(|| format!("creating {}", self.model_dir.display()))?;
+        if self.model_dir.starts_with(&self.data_dir) {
+            fs::set_permissions(&self.model_dir, fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("securing {}", self.model_dir.display()))?;
+        }
+
+        // A crash during an image write can leave a partial temporary file
+        // that is not referenced by any row. Remove only clipshot's own
+        // `<64 hex>.<ext>.tmp` names; leave unrelated user files alone.
+        if let Ok(entries) = fs::read_dir(self.images_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if managed_temp_image(&path) {
+                    let _ = fs::remove_file(path);
+                }
+            }
         }
         Ok(())
     }
@@ -122,4 +147,74 @@ fn xdg(variable: &str, home: &Path, fallback: &str) -> PathBuf {
     env::var_os(variable)
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(fallback))
+}
+
+fn managed_temp_image(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(base) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    let base = Path::new(base);
+    let Some(stem) = base.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    stem.len() == 64
+        && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && matches!(
+            base.extension().and_then(|extension| extension.to_str()),
+            Some("png" | "jpg" | "jpeg" | "webp" | "bmp")
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn ensure_creates_private_dirs_and_cleans_temp_images() {
+        let root = env::temp_dir().join(format!(
+            "clipshot-paths-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let paths = Paths {
+            data_dir: root.join("data"),
+            config_dir: root.join("config"),
+            cache_dir: root.join("cache"),
+            runtime_dir: root.join("runtime"),
+            model_dir: root.join("models"),
+            db_path: root.join("data/clip.db"),
+            config_path: root.join("config/config.json"),
+        };
+
+        let images = paths.images_dir();
+        fs::create_dir_all(&images).unwrap();
+        let managed_temp = format!("{}.png.tmp", "a".repeat(64));
+        fs::write(images.join(&managed_temp), b"partial").unwrap();
+        fs::write(images.join("user-notes.tmp"), b"keep").unwrap();
+
+        paths.ensure().unwrap();
+        assert!(!images.join(&managed_temp).exists());
+        assert!(images.join("user-notes.tmp").exists());
+        let _ = fs::remove_file(images.join("user-notes.tmp"));
+        for dir in [
+            &paths.data_dir,
+            &paths.config_dir,
+            &paths.cache_dir,
+            &paths.runtime_dir,
+            &paths.model_dir,
+            &images,
+        ] {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", dir.display());
+        }
+
+        let _ = fs::remove_dir_all(root);
+    }
 }

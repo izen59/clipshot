@@ -204,6 +204,9 @@ bus.call_sync(
     None,
 )
 PY
+gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
+    --method org.clipshot.Shell.GetClipboardFormats | grep -q image/jpeg \
+    || fail "generic JPEG was not advertised as image/jpeg"
 for _ in $(seq 1 40); do
     [ "$(sqlite3 "$DATA/clipshot/clip.db" 'select count(*) from items where kind="image";' 2>/dev/null || echo 0)" -ge 3 ] && break
     sleep 0.5
@@ -239,7 +242,7 @@ done
 
 echo "--- clipboard image formats"
 gdbus call --session --dest org.clipshot.Shell --object-path /org/clipshot/Shell \
-    --method org.clipshot.Shell.GetClipboardFormats | grep -q image/png \
+    --method org.clipshot.Shell.GetClipboardFormats | grep -Eq 'image/(png|jpeg|webp|bmp)' \
     && echo "clipboard image: PASS" || echo "clipboard image: not present"
 
 echo "--- wait for embeddings"

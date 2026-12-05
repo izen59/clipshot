@@ -211,17 +211,22 @@ notes are for a future fallback, not current behaviour.
   - create with `global.stage.context.get_backend().get_default_seat()
     .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE)`;
   - `notify_keyval(timestamp, keyval, state)` or `notify_key(keycode, state)`;
-  - timestamps are microseconds: `Clutter.get_current_event_time() * 1000`.
+  - timestamps are microseconds. A D-Bus-triggered paste has no current event, so clipshot uses
+    `GLib.get_monotonic_time()`.
 
 GCH uses Shift+Insert keycodes (42/110); Pano uses Ctrl+V keyvals. In the nested key-catcher
 test, Shift+Insert keycodes worked and Ctrl+V keyvals did not; Ctrl+V now uses keycodes
-(29/47) and the schema default is Shift+Insert.
+(29/47) and the schema default is Shift+Insert. Before injecting, the extension refuses to paste
+when focus is clipshot itself; the comparison must use the real WM class `org.clipshot.app`
+(not `clipshot`). An open region selector is cancelled when the app name vanishes or the
+extension disables, so a crash cannot leave a modal overlay grabbing input.
 
 ## ONNX Runtime
 
 - `ort` defaults to downloading ORT 1.31. The repo uses `default-features = false`,
   `load-dynamic`, `api-23` so it loads the installed 1.23 library.
-- `main.rs` sets `ORT_DYLIB_PATH=/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23` if unset.
+- `main.rs` calls `ocr::ensure_ort_dylib_path()`, which sets
+  `ORT_DYLIB_PATH=/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23` if unset.
 - `libonnxruntime-dev` is not required.
 
 ## llama.cpp
