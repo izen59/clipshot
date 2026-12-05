@@ -133,7 +133,18 @@ class AreaSelector extends St.Widget {
   }
 
   _onPress(_actor, event) {
-    if (event.get_button() !== 1)
+    const button = event.get_button();
+
+    // Right-click during a left-button drag aborts just this attempt and keeps
+    // the selector open so the user can draw a better region.
+    if (button === 3 && this._start) {
+      this._start = null;
+      this._last = null;
+      this._selection.hide();
+      return Clutter.EVENT_STOP;
+    }
+
+    if (button !== 1)
       return Clutter.EVENT_STOP;
 
     const [x, y] = this._coords(event);
@@ -152,8 +163,8 @@ class AreaSelector extends St.Widget {
     return Clutter.EVENT_STOP;
   }
 
-  _onRelease() {
-    if (!this._start)
+  _onRelease(_actor, event) {
+    if (event.get_button() !== 1 || !this._start)
       return Clutter.EVENT_STOP;
 
     const rect = this._rect();
