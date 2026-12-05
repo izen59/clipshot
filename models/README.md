@@ -16,7 +16,9 @@ Total for OCR + embeddings: **~855 MiB / 896 MB** (30 MB OCR, 310 MB text, 530 M
 | Image projector (Unsloth, as downloaded) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,120 | `90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460` |
 | Same projector after first start (vision-only metadata) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,120 | `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a309244ace65f742` |
 
-Optional VLM (`--vlm`, image actions and search descriptions; ~692 MB):
+Optional VLM models (downloaded by `--vlm`; image actions and search descriptions; ~692 MB) are
+kept separate from the embedding projector: `--vlm` writes only under `vlm/` and never replaces
+`embed/mmproj-embeddinggemma-2-Q8_0.gguf`.
 
 | Purpose | File | Size | SHA-256 |
 |---|---|---:|---|

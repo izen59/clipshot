@@ -18,7 +18,8 @@ Expected: formatting clean, tests pass, no clippy warnings.
 Prerequisite:
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev sqlite3
+sudo apt install libgtk-4-dev libadwaita-1-dev libonnxruntime1.23 libvulkan1 \
+  curl sqlite3
 cargo build --release --features gui
 cargo clippy --all-targets --features gui -- -D warnings
 ```
@@ -93,7 +94,7 @@ gnome-extensions info clipshot@izen.local
 
 Expected: enabled, no errors; panel icon appears. Press `Super+Shift+V`; the window presents.
 Check `journalctl --user -u clipshot -n 20` for the D-Bus method. Introspect the extension
-service and confirm `ScreenshotFeedback` is present:
+service and confirm `ScreenshotFeedback` and `SetClipboardImageMime` are present:
 
 ```bash
 busctl --user introspect org.clipshot.Shell /org/clipshot/Shell

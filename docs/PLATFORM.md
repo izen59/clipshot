@@ -341,8 +341,10 @@ Headless sessions may have no audio device, so the sound call fails soft.
   `image/png` through `St.Clipboard.set_content`; then request the sound/preview feedback. No
   database, OCR or embedding happens here. Full-screen capture remains D-Bus-only with no menu
   entry or hotkey.
-- `SetClipboardImage` must not suppress `owner-changed`; the manager needs the notification.
-  `_ignoreUntil` stays for `SetClipboardText`/`Paste` only.
+- `SetClipboardImage` and `SetClipboardImageMime` must not suppress `owner-changed`; the manager
+  needs the notification. `_ignoreUntil` stays for `SetClipboardText`/`Paste` only. The MIME
+  method validates the supported types and sniffs the bytes when unsure; a pre-1.6.2 extension
+  falls back to `SetClipboardImage` with PNG bytes from the app.
 - Clipboard manager: pull formats/data, ingest text or a supported raster image
   (PNG/JPEG/WebP/BMP). Images get an independent, byte-for-byte copy at `$XDG_DATA_HOME/clipshot/images/<sha256>.<ext>` (`0600`), preserving the
   original format, plus a WebP thumbnail, hidden OCR text and an image vector. No hardlinks.

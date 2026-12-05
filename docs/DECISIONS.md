@@ -461,7 +461,8 @@ cropping and Save As, and a VLM result opened from the preview used to replace i
 `image × zoom`, with a floating toolbar for Fit, 1:1, zoom, Copy, Crop and Save As. Drag pans the
 scroll adjustments; the mouse wheel zooms. Crop mode overlays a selection on the picture and maps
 display coordinates back to source pixels; copy/save act on the selection without modifying the
-original. Copy uses the normal `SetClipboardImage` path; a full image keeps its original
+original. Copy uses the normal clipboard image path (`SetClipboardImageMime` for non-PNG
+originals, `SetClipboardImage` for PNG/crop/fallback); a full image keeps its original
 bytes/format (so it dedupes by SHA) and a crop is PNG (so it becomes a new row). Save As uses
 `GtkFileDialog` and refuses to overwrite the managed copy. Previews are pushed one navigation
 level at a time, so Back returns to the image preview; Escape pops one level, while

@@ -169,8 +169,7 @@ Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
 `GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(image: ay)`,
 `SetClipboardImageMime(image: ay, mime: s)`, `ScreenshotFeedback(png: ay)`, `Paste(text)`,
-`GetHotkeys -> a(sas)`,
-`SetHotkey(name, as)`, `ResetHotkey(name)` and `PauseHotkeys(b)`.
+`GetHotkeys -> a(sas)`, `SetHotkey(name, as)`, `ResetHotkey(name)` and `PauseHotkeys(b)`.
 
 Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
 Never move large images through JSON; D-Bus `ay` is fine.

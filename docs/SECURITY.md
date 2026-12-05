@@ -108,8 +108,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - Integrity checks run `PRAGMA quick_check`, `PRAGMA foreign_key_check` and vector-length
   checks. They only read metadata; no item text or image bytes are logged.
 - Optimize/VACUUM and FTS rebuild operate on the manager database. Reindex reads the
-  manager-owned image file (or falls back to OCR text) to recover a vector; failures log the
-  item ID and error only.
+  manager-owned image file (or falls back to OCR text) to recover an item vector; caption
+  vectors are rebuilt from their stored description text. Failures log the item ID and error only.
 - Reindex never writes to `~/Pictures/clipshot`; it only reads the manager copy under
   `$XDG_DATA_HOME/clipshot/images`.
 - Start/restart/stop controls the loopback `llama-server` child. No settings action exposes a

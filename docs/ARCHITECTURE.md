@@ -94,8 +94,8 @@ popup-open fallback pull is implemented.
 Self-copy suppression:
 
 - the extension skips notifying while it is setting **text** (paste/OCR result);
-- it deliberately does **not** suppress `SetClipboardImage`, because the manager must ingest a
-  just-copied screenshot;
+- it deliberately does **not** suppress `SetClipboardImage`/`SetClipboardImageMime`, because the
+  manager must ingest a just-copied screenshot or image;
 - the app ignores a pulled text value whose SHA-256 equals the text it just wrote, with a short
   expiry. It stores only that hash, never the copied text, so a fast genuine user copy is not
   lost and the app does not retain clipboard contents in memory.
@@ -228,12 +228,13 @@ second navigation page, so there is no second window and no dialog stacking.
   floating toolbar: fit, zoom, pan, Copy, Crop and Save As. The picture is sized to
   `image × zoom`; drag pans the scroll adjustments and the mouse wheel zooms. Crop mode overlays a
   `GtkFixed` selection on the picture, maps display coordinates back to source pixels, and offers
-  Copy crop / Save crop. Copy goes through the normal `SetClipboardImage` path, so the manager
-  observes it; a full image keeps its original bytes and format (deduping by SHA), while a crop
-  is encoded as PNG and becomes a new row. Save As uses `GtkFileDialog` and never writes over the
-  manager-owned file. Image rows also carry the **Extract with VLM** menu. Previews are pushed
-  one level at a time, so a VLM result returns to the image preview with Back.
-  `ShowHistory`/Settings still pop to the list.
+  Copy crop / Save crop. Copy goes through the normal clipboard image path
+  (`SetClipboardImageMime` for a non-PNG original, `SetClipboardImage` for PNG/crop fallback), so
+  the manager observes it; a full image keeps its original bytes and format (deduping by SHA),
+  while a crop is encoded as PNG and becomes a new row. Save As uses `GtkFileDialog` and never
+  writes over the manager-owned file. Image rows also carry the **Extract with VLM** menu.
+  Previews are pushed one level at a time, so a VLM result returns to the image preview with
+  Back. `ShowHistory`/Settings still pop to the list.
 - **More Info** is available from every row. `Db::item_details` supplies type, source/time,
   pinned state, ID, SHA-256, path, file size and image dimensions, vector dimensions, OCR
   character count, and—for images—the generated search description with model/prompt version
@@ -241,15 +242,16 @@ second navigation page, so there is no second window and no dialog stacking.
   Text rows show character and byte counts. The description has a Copy button.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
-  image files; can optimize the database, rebuild FTS, reindex missing/malformed text/image
-  embeddings, start/restart/stop the embedding child, edit its idle timeout, and record/reset the
-  five global hotkeys. The hotkey editor checks for duplicate clipshot bindings and conflicts
+  image files; can optimize the database, rebuild FTS, reindex missing/malformed text, image and
+  caption vectors, start/restart/stop the embedding child, edit its idle timeout, and record/reset
+  the five global hotkeys. The hotkey editor checks for duplicate clipshot bindings and conflicts
   against GNOME Shell, window-manager and media-key schemas, and can restore GNOME's screenshot
   shortcuts. The **Image understanding** group shows the VLM model/server, toggles image actions
   and search descriptions, chooses sparse/all description coverage, generates or clears
-  descriptions, and edits the VLM idle timeout. DB checks and maintenance run on
-  `spawn_blocking`; reindex, caption generation and server actions run on the Tokio runtime and
-  post progress back to the GTK thread.
+  descriptions, and edits the VLM idle timeout. **Clear** also turns automatic descriptions off so
+  the worker cannot immediately recreate them; enabling the toggle starts a fresh pass. DB checks
+  and maintenance run on `spawn_blocking`; reindex, caption generation and server actions run on
+  the Tokio runtime and post progress back to the GTK thread.
 - Indexing status is not polled. `Item.embedded` is true only for a valid 256-d vector, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
