@@ -43,6 +43,8 @@ fn main() -> anyhow::Result<()> {
                 norm(&image)
             );
         }
+
+        infer.stop().await;
         Ok(())
     })
 }

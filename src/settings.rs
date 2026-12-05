@@ -31,6 +31,7 @@ pub struct LlamaSnapshot {
 pub struct SettingsSnapshot {
     pub db: DbSnapshot,
     pub llama: LlamaSnapshot,
+    pub idle_minutes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +40,12 @@ pub struct HealthReport {
     pub summary: String,
 }
 
-pub fn snapshot(db: &Db, paths: &Paths, server: ServerStatus) -> Result<SettingsSnapshot> {
+pub fn snapshot(
+    db: &Db,
+    paths: &Paths,
+    server: ServerStatus,
+    idle_minutes: u64,
+) -> Result<SettingsSnapshot> {
     let stats = db.stats()?;
     let (image_files, image_bytes, missing_image_files) = image_store_stats(db, paths)?;
     let llama_status = infer::status(paths);
@@ -64,6 +70,7 @@ pub fn snapshot(db: &Db, paths: &Paths, server: ServerStatus) -> Result<Settings
             log_path: paths.data_dir.join("llama-embed.log").display().to_string(),
             server,
         },
+        idle_minutes,
     })
 }
 

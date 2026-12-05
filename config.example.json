@@ -12,5 +12,6 @@
     "(?i)(api[_-]?key|access[_-]?token|secret|password)\\s*[:=]\\s*\\S{8,}"
   ],
   "max_text_bytes": 1048576,
-  "max_image_bytes": 33554432
+  "max_image_bytes": 33554432,
+  "llama_idle_minutes": 10
 }

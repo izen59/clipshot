@@ -211,6 +211,7 @@ struct Ui {
     settings_page: RefCell<Option<adw::NavigationPage>>,
     settings: RefCell<Option<SettingsWidgets>>,
     reindex_active: Cell<bool>,
+    settings_idle_loading: Cell<bool>,
     db: Arc<Db>,
     handle: AppHandle,
 }
@@ -236,6 +237,7 @@ struct SettingsWidgets {
     llama_model: adw::ActionRow,
     llama_mmproj: adw::ActionRow,
     llama_server: adw::ActionRow,
+    llama_idle: adw::SpinRow,
     llama_restart_button: gtk::Button,
     llama_stop_button: gtk::Button,
 }
@@ -456,6 +458,7 @@ pub fn build(
         settings_page: RefCell::new(None),
         settings: RefCell::new(None),
         reindex_active: Cell::new(false),
+        settings_idle_loading: Cell::new(false),
         db,
         handle,
     });
@@ -1642,6 +1645,17 @@ impl Ui {
         let llama_model = settings_row("Embedding model", "Checking…");
         let llama_mmproj = settings_row("Image projector", "Checking…");
         let llama_server = settings_row("Server", "Checking…");
+        let idle_adjustment = gtk::Adjustment::new(10.0, 0.0, 1440.0, 1.0, 10.0, 0.0);
+        let llama_idle = adw::SpinRow::builder()
+            .title("Sleep after")
+            .subtitle("Minutes without embedding requests · 0 disables")
+            .adjustment(&idle_adjustment)
+            .climb_rate(1.0)
+            .digits(0)
+            .build();
+        llama_idle.set_tooltip_text(Some(
+            "The embedding server stops after this quiet period and starts again on demand.",
+        ));
         let llama_restart_button = gtk::Button::with_label("Start");
         llama_restart_button.add_css_class("flat");
         let llama_stop_button = gtk::Button::with_label("Stop");
@@ -1656,6 +1670,7 @@ impl Ui {
         llama_group.add(&llama_model);
         llama_group.add(&llama_mmproj);
         llama_group.add(&llama_server);
+        llama_group.add(&llama_idle);
         preferences.add(&llama_group);
 
         let toast = adw::ToastOverlay::new();
@@ -1758,6 +1773,28 @@ impl Ui {
             });
         }
 
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            llama_idle.connect_value_notify(move |row| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.settings_idle_loading.get() {
+                    return;
+                }
+                let minutes = row.value().round().max(0.0) as u64;
+                if let Err(error) = ui.handle.set_idle_minutes(minutes) {
+                    ui.settings_idle_loading.set(true);
+                    row.set_value(ui.handle.idle_minutes() as f64);
+                    ui.settings_idle_loading.set(false);
+                    let toast = adw::Toast::new(&format!("Could not save idle timeout: {error}"));
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                }
+            });
+        }
+
         let widgets = SettingsWidgets {
             toast,
             db_summary,
@@ -1771,6 +1808,7 @@ impl Ui {
             llama_model,
             llama_mmproj,
             llama_server,
+            llama_idle,
             llama_restart_button,
             llama_stop_button,
         };
@@ -1938,6 +1976,15 @@ impl Ui {
             .llama_restart_button
             .set_label(if server.running { "Restart" } else { "Start" });
         widgets.llama_stop_button.set_sensitive(server.running);
+
+        if !self.settings_idle_loading.get() && !widgets.llama_idle.has_focus() {
+            let current = widgets.llama_idle.value().round() as u64;
+            if current != snapshot.idle_minutes {
+                self.settings_idle_loading.set(true);
+                widgets.llama_idle.set_value(snapshot.idle_minutes as f64);
+                self.settings_idle_loading.set(false);
+            }
+        }
     }
 
     fn apply_settings_health(&self, widgets: &SettingsWidgets, report: &HealthReport) {

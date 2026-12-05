@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance and embedding-server controls, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. Work after v1: a formal four-app paste matrix, llama-server idle/resource tuning, and the VLM table action.
+> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance and embedding-server controls, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. Work after v1: a formal four-app paste matrix and the VLM table action.
 
 ## Why both a Rust app and an extension?
 
@@ -210,7 +210,9 @@ matches appear first, then the hybrid embedding ranking updates the list when it
   missing image files; runs `VACUUM`/optimize, rebuilds the FTS index, and reindexes missing or
   malformed text and image embeddings with progress. It also shows the llama-server binary,
   embedder and projector, reports whether the embedding server is running, healthy, on GPU or
-  CPU, and can start/restart or stop it.
+  CPU, and can start/restart or stop it. A **Sleep after** row changes the idle timeout in
+  minutes (default 10, `0` disables); the embedding child stops after that quiet period and
+  starts again on demand.
 - **Empty states:** the window explains an empty history, an empty filter or a search with no
   matches, with Clear Search or Show All Items actions.
 - **Indexing status:** every row shows a permanent small status after the source and time:

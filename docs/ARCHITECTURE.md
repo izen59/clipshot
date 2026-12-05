@@ -206,10 +206,10 @@ second navigation page, so there is no second window and no dialog stacking.
   manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
-  image files; and can optimize the database, rebuild FTS, reindex missing/malformed text/image
-  embeddings and start/restart/stop the embedding child. DB checks and maintenance run on
-  `spawn_blocking`; reindex and server actions run on the Tokio runtime and post progress back
-  to the GTK thread.
+  image files; can optimize the database, rebuild FTS, reindex missing/malformed text/image
+  embeddings, start/restart/stop the embedding child, and edit its idle timeout. DB checks and
+  maintenance run on `spawn_blocking`; reindex and server actions run on the Tokio runtime and
+  post progress back to the GTK thread.
 - Indexing status is not polled. `Item.embedded` is true only for a valid 256-d vector, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
@@ -268,9 +268,11 @@ image at all.
   work off the GTK thread when ingest/OCR grows.
 - `llama-server`: one child for embeddings, ephemeral port chosen by binding `127.0.0.1:0`,
   health-checked, and killed on a graceful exit. A SIGTERM can orphan the child; the next
-  embedding request starts a fresh server. There is no automatic idle unload or backoff yet;
-  the Settings page can stop or restart the child manually, and `Quit`/`--backfill` stop it
-  explicitly. VLM would be a second, lazy child later.
+  embedding request starts a fresh server. An idle monitor checks every 30 seconds and stops the
+  child after `llama_idle_minutes` without a request (default 10, `0` disables); an active
+  request guard prevents stopping mid-embed. The Settings page can also stop/restart it
+  manually, and `Quit`/`--backfill` stop it explicitly. There is no failure backoff yet. VLM
+  would be a second, lazy child later.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
   --show` (and the desktop entry) activates the resident instance through `ShowHistory`. The
   extension watches `org.clipshot.App` and adds the panel button plus hotkeys only while that
@@ -306,11 +308,13 @@ Measured on the target machine, not hard budgets:
 | Screenshot save + clipboard + feedback | local D-Bus and disk; not separately benchmarked |
 | Cold start / popup / idle RSS | not formally benchmarked |
 
-The llama-server child is started lazily on the first embedding request and kept alive. The
-Settings page can stop/restart it manually; automatic idle/resource tuning is still planned.
+The llama-server child is started lazily on the first embedding request and kept alive until the
+configured idle timeout stops it (default 10 minutes, `0` disables). The next embedding request
+cold-starts it again. The Settings page can stop/restart it manually. Failure backoff and finer
+resource tuning are still planned.
 
 ## Deferred
 
-VLM table→markdown (850M + mmproj), llama-server idle unload, configurable hotkeys/retention,
+VLM table→markdown (850M + mmproj), configurable hotkeys/retention,
 annotation/upload, freeform capture, click-to-pick window, repeat-last-region, delay capture,
 and OCR tiling for very large images.

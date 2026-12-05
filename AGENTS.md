@@ -251,6 +251,10 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   VACUUM, and the Tokio runtime for reindex/server actions. Reindex targets rows without a valid
   vector (missing or wrong length), embeds the managed image first and falls back to OCR text,
   and must not retry the same failed row forever in one run.
+- The embedding child auto-sleeps after `config.llama_idle_minutes` (default 10, `0` disables).
+  `AppHandle::start_idle_monitor` checks every 30 seconds; `Infer` must keep the active-request
+  guard and touch activity on every embedding request so a long request cannot be stopped
+  mid-flight. The Settings page writes this value back to `config.json` atomically (`0600`).
 - Global keybindings must include `Shell.ActionMode.POPUP`. GNOME sets the action mode to
   `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
   open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until

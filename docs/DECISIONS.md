@@ -340,10 +340,27 @@ and vector-size checks, missing-image detection, VACUUM/optimize, FTS rebuild, m
 reindex, and start/restart/stop of the embedding server. DB checks and maintenance run on
 `spawn_blocking`; reindex and server actions run on the Tokio runtime and post progress/status
 events to the GTK thread. Reindex uses the same image-first/OCR-fallback embedding path as
-ingestion. Hotkeys and other configurable settings remain in GSettings for now.
+ingestion. Hotkeys remain in GSettings; the embedding idle timeout is in `config.json`.
 
 **Consequences:** There is still one window and no second process. The page can report and
 repair common search/index problems, and stopping the server frees RAM/VRAM without disabling
 the manager. Reindex is idempotent because it only targets rows without vectors; failures leave
 the row marked `Index failed` and can be retried. Destructive original-file deletion is still
 not exposed: Settings never touches `~/Pictures/clipshot`.
+
+## ADR-023 — Embedding server auto-sleeps when idle
+
+**Context:** The llama-server child keeps the embedding model loaded in RAM/VRAM after the last
+search. A manual Stop existed, but leaving it resident indefinitely wastes memory.
+
+**Decision:** Add `llama_idle_minutes` to `config.json` (default 10, `0` disables). An
+`AppHandle` monitor ticks every 30 seconds and calls `Infer::sleep_if_idle`, which stops the child
+only when no embedding request is active and the last request is older than the timeout. Every
+embedding request takes an active-request guard and refreshes the timestamp. The Settings page
+has a `Sleep after` spin row; changes are written atomically to `config.json` (`0600`) and applied
+live. The next embedding/search starts a fresh server.
+
+**Consequences:** Idle VRAM/RAM is released without disabling the manager; the first request
+after sleep pays the model load cost again. A long embedding cannot be interrupted by the idle
+monitor, and setting the value to `0` keeps the old keep-alive behavior. There is still no
+failure backoff.

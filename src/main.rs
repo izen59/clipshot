@@ -73,10 +73,12 @@ fn show_running() -> Result<()> {
 fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     paths.ensure()?;
     let config = clipshot::secrets::load_config(&paths.config_path)?;
+    let idle_minutes = config.llama_idle_minutes;
     let filter = Arc::new(clipshot::secrets::SecretFilter::new(&config)?);
     let db = Arc::new(Db::open(&paths.db_path)?);
     let paths = Arc::new(paths);
     let infer = Arc::new(Infer::new((*paths).clone()));
+    infer.set_idle_minutes(idle_minutes);
 
     let (tx, rx) = mpsc::unbounded_channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -91,6 +93,7 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
         infer.clone(),
         runtime.handle().clone(),
     );
+    handle.start_idle_monitor();
 
     let connection = runtime.block_on(dbus::serve(handle.clone()))?;
     runtime.spawn(async move {

@@ -241,7 +241,12 @@ impl AppHandle {
                 }
             };
 
-            match crate::settings::snapshot(&handle.db, &handle.paths, server) {
+            match crate::settings::snapshot(
+                &handle.db,
+                &handle.paths,
+                server,
+                handle.infer.idle_minutes(),
+            ) {
                 Ok(snapshot) => handle.send_settings(SettingsEvent::Snapshot(snapshot)),
                 Err(error) => handle.send_settings(SettingsEvent::Message {
                     text: format!("Could not read settings: {error}"),
@@ -249,6 +254,32 @@ impl AppHandle {
                 }),
             }
         });
+    }
+
+    /// Stop the embedding child after the configured quiet period. Runs while
+    /// the app is resident; 0 minutes disables it.
+    pub fn start_idle_monitor(&self) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if handle.infer.sleep_if_idle().await {
+                    handle.settings_snapshot();
+                }
+            }
+        });
+    }
+
+    pub fn idle_minutes(&self) -> u64 {
+        self.infer.idle_minutes()
+    }
+
+    pub fn set_idle_minutes(&self, minutes: u64) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        config.llama_idle_minutes = minutes;
+        crate::secrets::save_config(&self.paths.config_path, &config)?;
+        self.infer.set_idle_minutes(minutes);
+        Ok(())
     }
 
     pub fn check_database(&self) {
@@ -1151,6 +1182,59 @@ async fn ingest_clipboard(handle: &AppHandle, source_app: String) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_timeout_is_saved_and_applied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "clipshot-idle-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let paths = Paths {
+            data_dir: root.join("data"),
+            config_dir: root.join("config"),
+            cache_dir: root.join("cache"),
+            runtime_dir: root.join("runtime"),
+            model_dir: root.join("models"),
+            db_path: root.join("data/clip.db"),
+            config_path: root.join("config/clipshot/config.json"),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = crate::secrets::Config::default();
+        let filter = Arc::new(SecretFilter::new(&config).unwrap());
+        let handle = AppHandle::new(
+            tx,
+            Arc::new(Db::open_in_memory().unwrap()),
+            Arc::new(paths.clone()),
+            filter,
+            Arc::new(Infer::new(paths.clone())),
+            runtime.handle().clone(),
+        );
+
+        handle.set_idle_minutes(7).unwrap();
+        assert_eq!(handle.idle_minutes(), 7);
+        let saved = crate::secrets::load_config(&paths.config_path).unwrap();
+        assert_eq!(saved.llama_idle_minutes, 7);
+        assert_eq!(
+            std::fs::metadata(&paths.config_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn thumbnail_encodes_to_nonempty_webp() {

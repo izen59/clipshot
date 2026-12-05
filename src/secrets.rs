@@ -12,6 +12,7 @@ pub struct Config {
     pub patterns: Vec<String>,
     pub max_text_bytes: usize,
     pub max_image_bytes: usize,
+    pub llama_idle_minutes: u64,
 }
 
 impl Default for Config {
@@ -31,6 +32,7 @@ impl Default for Config {
             ],
             max_text_bytes: 1_048_576,
             max_image_bytes: 33_554_432,
+            llama_idle_minutes: 10,
         }
     }
 }
@@ -44,6 +46,32 @@ pub fn load_config(path: &Path) -> Result<Config> {
     let config: Config = serde_json::from_str(&raw)
         .with_context(|| format!("parsing secrets config {}", path.display()))?;
     Ok(config)
+}
+
+/// Persist runtime settings while preserving the filter configuration. Writes a
+/// private temporary file and renames it so a crash cannot leave a partial
+/// config.
+pub fn save_config(path: &Path, config: &Config) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating config directory {}", parent.display()))?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("securing config directory {}", parent.display()))?;
+    }
+
+    let raw = serde_json::to_string_pretty(config).context("serializing config")?;
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, raw)
+        .with_context(|| format!("writing config {}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("securing config {}", temporary.display()))?;
+    fs::rename(&temporary, path)
+        .with_context(|| format!("installing config {}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("securing config {}", path.display()))?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,5 +283,34 @@ mod tests {
         };
         let filter = SecretFilter::new(&config).unwrap();
         assert_eq!(filter.max_image_bytes(), 1234);
+    }
+
+    #[test]
+    fn saves_and_loads_idle_minutes_privately() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "clipshot-config-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = dir.join("config.json");
+        let config = Config {
+            llama_idle_minutes: 25,
+            ..Config::default()
+        };
+
+        save_config(&path, &config).unwrap();
+        let loaded = load_config(&path).unwrap();
+        assert_eq!(loaded.llama_idle_minutes, 25);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

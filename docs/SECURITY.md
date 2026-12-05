@@ -35,7 +35,9 @@ the user's own processes, but:
 - **Card numbers:** 13–19 digit runs validated with Luhn.
 
 The config lives at `${XDG_CONFIG_HOME}/clipshot/config.json`; the exclusion list is data, not
-code. Invalid regexes are a startup error, not a silent skip.
+code. Invalid regexes are a startup error, not a silent skip. The Settings page updates only the
+`llama_idle_minutes` runtime field, writing a private temporary file and renaming it (`0600`).
+The file never contains clipboard content.
 
 This is best-effort. Pattern misses are possible; the product must never claim it catches all
 secrets.
@@ -108,6 +110,8 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
   `$XDG_DATA_HOME/clipshot/images`.
 - Start/restart/stop controls the loopback `llama-server` child. No settings action exposes a
   remote network listener or arbitrary command execution.
+- Auto-sleep only stops that child after the configured quiet period; it does not stop the
+  manager or touch history. Saving the timeout rewrites `config.json` atomically (`0600`).
 
 ## D-Bus exposure
 

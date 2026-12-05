@@ -219,8 +219,11 @@ described in ADR-004. Do not paper over it with delays.
    whether the child is stopped, running, healthy and on GPU/CPU. `Start`/`Restart` must launch
    it and the status must become `Running … healthy`; `Stop` must terminate the process and
    update the status. Confirm with `pgrep -af llama-server`.
-6. With the server stopped, run a search that needs embeddings; the next embedding request
-   should start it again.
+6. Set **Sleep after** to `1`. Run a search that starts the server, then leave the app idle for
+   about 90 seconds. The child must stop (`pgrep -af llama-server`) while the manager stays
+   running; refresh Settings to see the stopped state. The next embedding/search must start it
+   again. Set the row back to `10` and confirm the value persists in `config.json`. Set it to
+   `0`, start the server, and verify it stays running past the idle period.
 7. Settings actions must not delete or modify `~/Pictures/clipshot`.
 
 ### Embedding status

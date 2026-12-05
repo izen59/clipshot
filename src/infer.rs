@@ -1,7 +1,9 @@
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use tokio::process::{Child, Command};
@@ -86,11 +88,27 @@ pub struct Infer {
     paths: Paths,
     client: reqwest::Client,
     server: Mutex<Option<Server>>,
+    idle_minutes: AtomicU64,
+    last_activity: StdMutex<Instant>,
+    active_requests: AtomicUsize,
 }
 
 struct Server {
     child: Child,
     port: u16,
+}
+
+/// Keeps an in-flight embedding request visible to the idle monitor and
+/// refreshes the activity timestamp when it finishes.
+struct ActiveRequest<'a> {
+    infer: &'a Infer,
+}
+
+impl Drop for ActiveRequest<'_> {
+    fn drop(&mut self) {
+        self.infer.active_requests.fetch_sub(1, Ordering::SeqCst);
+        self.infer.touch();
+    }
 }
 
 impl Infer {
@@ -103,7 +121,55 @@ impl Infer {
             paths,
             client,
             server: Mutex::new(None),
+            idle_minutes: AtomicU64::new(10),
+            last_activity: StdMutex::new(Instant::now()),
+            active_requests: AtomicUsize::new(0),
         }
+    }
+
+    pub fn idle_minutes(&self) -> u64 {
+        self.idle_minutes.load(Ordering::SeqCst)
+    }
+
+    pub fn set_idle_minutes(&self, minutes: u64) {
+        self.idle_minutes.store(minutes, Ordering::SeqCst);
+        self.touch();
+    }
+
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_activity.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    /// Stop the child if it has been idle long enough and no embedding request
+    /// is in flight. Returns true when this call stopped the server.
+    pub async fn sleep_if_idle(&self) -> bool {
+        let minutes = self.idle_minutes();
+        if minutes == 0 || self.active_requests.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+
+        let idle = self
+            .last_activity
+            .lock()
+            .map(|last| last.elapsed())
+            .unwrap_or_default();
+        if idle < Duration::from_secs(minutes.saturating_mul(60)) {
+            return false;
+        }
+
+        let mut guard = self.server.lock().await;
+        if self.active_requests.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let Some(mut server) = guard.take() else {
+            return false;
+        };
+        let _ = server.child.start_kill();
+        let _ = server.child.wait().await;
+        eprintln!("clipshot: embedding server slept after {minutes} idle minute(s)");
+        true
     }
 
     pub async fn embed_document(&self, text: &str) -> Result<Vec<f32>> {
@@ -132,6 +198,10 @@ impl Infer {
     }
 
     async fn embed_input(&self, input: serde_json::Value) -> Result<Vec<f32>> {
+        self.active_requests.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+        let _active = ActiveRequest { infer: self };
+
         let port = self.ensure_server().await?;
         let response = self
             .client
@@ -255,6 +325,7 @@ impl Infer {
             gpu: gpu_present(),
         };
         *guard = Some(server);
+        self.touch();
         Ok(status)
     }
 
