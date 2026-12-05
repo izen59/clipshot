@@ -94,7 +94,7 @@ gnome-extensions info clipshot@izen.local
 
 Expected: enabled, no errors; panel icon appears. Press `Super+Shift+V`; the window presents.
 Check `journalctl --user -u clipshot -n 20` for the D-Bus method. Introspect the extension
-service and confirm `ScreenshotFeedback` and `SetClipboardImageMime` are present:
+service and confirm `ScreenshotFeedback`, `OcrFeedback` and `SetClipboardImageMime` are present:
 
 ```bash
 busctl --user introspect org.clipshot.Shell /org/clipshot/Shell
@@ -367,8 +367,11 @@ Capture checks:
    Pictures file, and its full-resolution copy is under `~/.local/share/clipshot/images`.
 3. OCR region: `Super+Shift+T`, drag around a paragraph.
    - the clipboard contains the text;
+   - a short confirmation sound plays after the text is on the clipboard (not when the drag
+     ends);
    - a text-only history row is created;
    - no image file and no thumbnail are added.
+   - with no readable text in the region, nothing is copied and no sound plays.
 4. Screenshot window: focus a text window, `Shift+Print`; the saved PNG is the window, not
    the desktop; the thumbnail/preview matches.
 5. Screenshot monitor: `Alt+Print`; the saved PNG matches the current monitor.

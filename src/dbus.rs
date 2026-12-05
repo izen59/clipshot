@@ -1392,6 +1392,9 @@ impl AppHandle {
         let (id, is_new) = self.db.insert_text(&text, None)?;
         self.mark_written(&text);
         self.set_clipboard_text(&text).await?;
+        if let Err(error) = self.play_ocr_feedback().await {
+            eprintln!("clipshot: OCR feedback failed: {error}");
+        }
         eprintln!(
             "clipshot: stored OCR text {id} (new={is_new}, bytes={}, ocr_ms={ocr_ms})",
             text.len()
@@ -1694,6 +1697,12 @@ impl AppHandle {
     /// Ask the extension to play the shutter sound and show a short preview.
     async fn show_screenshot_feedback(&self, png: &[u8]) -> anyhow::Result<()> {
         extension_call("ScreenshotFeedback", &(png.to_vec(),)).await
+    }
+
+    /// Ask the extension to play a short confirmation sound after OCR text has
+    /// been stored and copied to the clipboard.
+    async fn play_ocr_feedback(&self) -> anyhow::Result<()> {
+        extension_call("OcrFeedback", &()).await
     }
 
     pub async fn search(

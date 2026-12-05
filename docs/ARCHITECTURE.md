@@ -64,6 +64,7 @@ remains available over D-Bus for tests and future UI.
 | `SetClipboardImage` | `(ay)` | set PNG/JPEG/WebP/BMP image bytes via the shell's clipboard (MIME sniffed) |
 | `SetClipboardImageMime` | `(ays)` | set image bytes with an explicit supported MIME (used for format-preserving full copies) |
 | `ScreenshotFeedback` | `(ay)` | play the shutter sound and show the temporary preview |
+| `OcrFeedback` | `()` | play a short confirmation sound after successful OCR |
 | `Paste` | `(s)` | set text, restore target focus, inject paste |
 | `GetHotkeys` | `-> a(sas)` | current clipshot accelerators |
 | `SetHotkey` | `(sas)` | update one clipshot hotkey |
@@ -135,6 +136,11 @@ capture PNG → save it to `$XDG_PICTURES_DIR/clipshot` (`0600`) → copy `image
 small preview at the bottom-right for ~2.4 s. **No database, OCR or embedding work happens
 here.** The extension must not suppress `owner-changed` for this copy. Full-screen capture is a
 D-Bus-only method with no menu/hotkey.
+
+OCR region capture shares the selector but stops after text recognition: the app stores the text
+as a normal item, puts it on the clipboard, and only then calls `OcrFeedback()` so the extension
+plays a short `complete` sound. Nothing is played when selection is cancelled or OCR finds no
+text.
 
 The region selector is a full-stage modal widget. While dragging, a right-click clears the
 current `_start`/`_last`, hides the rubber band and keeps the selector open so the next left

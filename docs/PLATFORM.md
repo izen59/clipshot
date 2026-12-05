@@ -337,6 +337,14 @@ extension. The extension:
 No file is written for the preview; the bytes come over D-Bus. Only the latest preview is kept.
 Headless sessions may have no audio device, so the sound call fails soft.
 
+## OCR confirmation sound
+
+After OCR finds text, stores the row and sets the clipboard, the app calls `OcrFeedback()` on the
+extension. The extension plays `Meta.SoundPlayer.play_from_theme('complete', ...)` and returns
+immediately. There is no preview. The sound is deliberately tied to the completed clipboard write,
+not to the end of the region drag, so a cancelled selection or an empty OCR result stays silent.
+It also fails soft when the session has no audio device.
+
 ## Screenshot tool vs clipboard manager
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`) and copy

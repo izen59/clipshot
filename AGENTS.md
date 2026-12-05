@@ -135,13 +135,14 @@ required for the real session to load changed extension code.
 | S6 | interactive image preview: zoom/pan, copy, crop, Save As | implemented; nested zoom/pan/crop/copy/save and VLM-back checks pass |
 | H1 | hardening sweep: ingest serialization, atomic images, caption cursors/epoch, debounced search, shared server lifecycle | 1.6.2; core tests, clippy, release build and nested harness pass |
 | H2 | private-filter Settings, excluded-app editor, OCR row/More Info visibility | 1.7.1; core tests, clippy and nested settings/OCR probes pass |
+| H3 | OCR completion confirmation sound | 1.7.2; core tests, clippy and GUI build pass; real-session sound check pending |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
-preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
-manager window with debounced hybrid search, cached thumbnails, All/Text/Images/Pinned filters, row
-actions, Ctrl/Shift multi-select with a batch bar and context menu, in-window text/image previews
-with zoom, pan, copy-image, crop and Save As, a pause banner,
+preview, an OCR completion sound, right-click retry in the region selector, a capped image
+history (500 / 2 GiB), the manager window with debounced hybrid search, cached thumbnails,
+All/Text/Images/Pinned filters, row actions, Ctrl/Shift multi-select with a batch bar and context
+menu, in-window text/image previews with zoom, pan, copy-image, crop and Save As, a pause banner,
 a Settings page with database health/maintenance, embedding-server controls, a hotkey editor and
 optional image understanding (VLM actions plus opt-in search descriptions), explicit
 **Copy text (OCR)**, empty states, per-item embedding/described status and a database-backed
@@ -170,8 +171,9 @@ image rows return `[image]`, never OCR text. Use `Item::display_text()` for outw
 Extension service: `org.clipshot.Shell` at `/org/clipshot/Shell` with
 `CaptureRegion/CaptureWindow/CaptureScreen/CaptureMonitor -> ay`, `GetClipboardFormats -> as`,
 `GetClipboardData(format) -> ay`, `SetClipboardText(text)`, `SetClipboardImage(image: ay)`,
-`SetClipboardImageMime(image: ay, mime: s)`, `ScreenshotFeedback(png: ay)`, `Paste(text)`,
-`GetHotkeys -> a(sas)`, `SetHotkey(name, as)`, `ResetHotkey(name)` and `PauseHotkeys(b)`.
+`SetClipboardImageMime(image: ay, mime: s)`, `ScreenshotFeedback(png: ay)`, `OcrFeedback()`,
+`Paste(text)`, `GetHotkeys -> a(sas)`, `SetHotkey(name, as)`, `ResetHotkey(name)` and
+`PauseHotkeys(b)`.
 
 Clipboard is **pull**, not push: extension emits/notifies, app asks for formats/data.
 Never move large images through JSON; D-Bus `ay` is fine.
@@ -229,6 +231,9 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
 - The extension must not suppress `owner-changed` for `SetClipboardImage`; the clipboard
   manager needs that notification to ingest the screenshot. `SetClipboardText`/`Paste` keep
   their self-write suppression.
+- The OCR confirmation sound is a separate `OcrFeedback()` call made only after successful OCR,
+  storage and `SetClipboardText`. Do not move it into `OcrRegion` or the selector's close handler:
+  cancelled selections and empty OCR results must stay silent.
 - Use the **Unsloth** `mmproj-Q8_0.gguf` (`gemma4v`, projection_dim 512) with the Unsloth text
   Q8. The current official `ggml-org/embeddinggemma-2-GGUF` `main` projector is a mis-uploaded
   `qwen3vl_merger` (projection_dim 1024, no audio) and is rejected by llama.cpp. The old official

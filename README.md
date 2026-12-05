@@ -134,7 +134,8 @@ selector, right-clicking during a drag discards that rectangle and lets you draw
 cancels.
 
 OCR region copies the recognized text and creates a text-only history entry. It never saves an
-image.
+image. A short confirmation sound plays only once the text has been recognized, stored and put on
+the clipboard.
 
 ### Images
 

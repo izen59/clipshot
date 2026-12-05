@@ -545,3 +545,19 @@ mutex; a poisoned lock fails closed. Text and image size limits remain always on
 false-negative trade-off without disabling every filter. Settings writes the same private
 `config.json`, and excluded-app entries are trimmed/deduplicated. Custom-regex errors fail the
 settings action rather than silently skipping a filter.
+
+## ADR-031 — OCR completion has its own confirmation sound
+
+**Context:** Screenshot capture already plays the shutter sound and shows a preview, but OCR had
+no feedback. The clipboard changed silently, so users had to paste or open the manager to know
+whether recognition finished and succeeded.
+
+**Decision:** Add an extension-only `OcrFeedback()` method that plays the `complete` theme sound
+with no preview. The app calls it only after OCR returns non-empty text, the text row is stored,
+and `SetClipboardText` succeeds. Cancelled selections, capture errors and empty OCR results stay
+silent. The app never plays audio itself; the extension remains the feedback authority.
+
+**Consequences:** OCR gives immediate confirmation at the moment its result is usable, without
+adding a preview window or a second notification path. A session without audio fails soft, like
+the existing screenshot sound. Because this changes `extension.js`, the real session needs one
+logout/login to load the new method.

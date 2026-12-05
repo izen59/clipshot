@@ -61,6 +61,7 @@ const INTERFACE_XML = `<node>
     <method name="ScreenshotFeedback">
       <arg type="ay" direction="in" name="data"/>
     </method>
+    <method name="OcrFeedback"/>
     <method name="RememberFocus"/>
     <method name="CaptureRegion">
       <arg type="ay" direction="out" name="data"/>
@@ -335,6 +336,16 @@ class ClipboardService {
     }
   }
 
+  _playOcrSound() {
+    try {
+      global.display
+        .get_sound_player()
+        .play_from_theme('complete', _('Text copied'), null);
+    } catch (error) {
+      console.debug(`clipshot: OCR sound failed: ${error}`);
+    }
+  }
+
   _clearPreview() {
     if (this._previewTimeout) {
       GLib.source_remove(this._previewTimeout);
@@ -603,6 +614,12 @@ class ClipboardService {
     if (methodName === 'ScreenshotFeedback') {
       const [data] = parameters.deepUnpack();
       this._showScreenshotFeedback(Uint8Array.from(data));
+      invocation.return_value(null);
+      return;
+    }
+
+    if (methodName === 'OcrFeedback') {
+      this._playOcrSound();
       invocation.return_value(null);
       return;
     }
