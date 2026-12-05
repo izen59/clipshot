@@ -413,4 +413,34 @@ server start/model load.
 **Consequences:** Candidate product actions are Markdown, code, LaTeX, JSON, read text, describe
 and opt-in search captions. CSV and translation stay probe-only until re-tested. The VLM remains
 easy to remove: delete the model, the module/hooks, or the caption tables without touching OCR or
-embedding search.
+embedding search. The probe led directly to ADR-026.
+
+## ADR-026 — VLM actions and captions are additive product features
+
+**Context:** The probe showed that code, Markdown, LaTeX, JSON, read-text and handwriting are
+useful, while CSV and translation are not reliable at 850M. Search descriptions are promising but
+can be wrong, so they must never replace OCR or image vectors.
+
+**Decision:** Ship on-demand image actions for **Markdown, code, LaTeX, JSON, read text and
+describe**. Every action opens a read-only preview with Copy; results are not written to history
+automatically. Remove CSV and translation from the product action enum. Ship search descriptions
+as an opt-in, off-by-default feature:
+
+- `captions`, `captions_fts` and `caption_vectors` are separate tables; `items.text`, `vectors`
+  and the item FTS triggers are unchanged.
+- A background worker describes images that lack a caption. The default `sparse` mode only
+  targets images whose OCR text is missing or under 80 characters; **Describe every image** is a
+  per-user opt-in.
+- Search fuses caption FTS and caption vectors at weight `0.5` alongside OCR FTS and item
+  vectors at `1.0`. Disabling or clearing descriptions restores exactly the old two-list fusion.
+- The VLM is a second lazy `llama-server` with its own idle timeout (default 3 minutes),
+  Settings start/stop, and explicit shutdown. The embedding child is independent.
+- Settings exposes image actions, search descriptions, sparse/all coverage, generate/clear,
+  model/server status and idle timeout. `--doctor` reports VLM readiness and `--backfill`
+  generates descriptions when the toggle is enabled.
+
+**Consequences:** The VLM cannot degrade baseline search; a bad caption gets a half-weight vote
+and can be cleared. Actions remain preview-first because model output is untrusted. CSV and
+translation are intentionally absent; freeform image questions and batch VLM actions are
+deferred. The feature is removable by deleting the model, disabling the toggles, clearing the
+caption tables, or removing `src/vlm.rs` and its hooks.

@@ -13,6 +13,10 @@ pub struct Config {
     pub max_text_bytes: usize,
     pub max_image_bytes: usize,
     pub llama_idle_minutes: u64,
+    pub vlm_actions: bool,
+    pub vlm_captions: bool,
+    pub vlm_caption_all: bool,
+    pub vlm_idle_minutes: u64,
 }
 
 impl Default for Config {
@@ -33,6 +37,10 @@ impl Default for Config {
             max_text_bytes: 1_048_576,
             max_image_bytes: 33_554_432,
             llama_idle_minutes: 10,
+            vlm_actions: true,
+            vlm_captions: false,
+            vlm_caption_all: false,
+            vlm_idle_minutes: 3,
         }
     }
 }
@@ -310,6 +318,35 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saves_and_loads_vlm_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipshot-vlm-config-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = dir.join("config.json");
+        let config = Config {
+            vlm_actions: false,
+            vlm_captions: true,
+            vlm_caption_all: true,
+            vlm_idle_minutes: 4,
+            ..Config::default()
+        };
+
+        save_config(&path, &config).unwrap();
+        let loaded = load_config(&path).unwrap();
+        assert!(!loaded.vlm_actions);
+        assert!(loaded.vlm_captions);
+        assert!(loaded.vlm_caption_all);
+        assert_eq!(loaded.vlm_idle_minutes, 4);
 
         let _ = std::fs::remove_dir_all(dir);
     }

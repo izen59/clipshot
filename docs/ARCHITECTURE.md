@@ -15,7 +15,7 @@ boundary**, not a frontend/backend pair.
 |---|---|---|
 | GNOME Shell + extension | inside gnome-shell (already running) | clipboard access, global hotkeys, panel, selection overlay, screenshot capture, paste injection |
 | `clipshot` | one resident process | SQLite/FTS/vectors, search, OCR, embeddings, GTK window, llama supervision |
-| `llama-server` | optional child | text/image embeddings; VLM later |
+| `llama-server` | optional child | text/image embeddings; optional VLM actions and captions |
 
 The app is started by a `systemd --user` unit with `Restart=on-failure`. It is not
 D-Bus-activated; `zbus` owns `org.clipshot.App`. A second plain instance exits; `clipshot
@@ -175,8 +175,13 @@ keyvals did not. Ctrl+V now uses keycodes (29/47) and remains selectable in the 
 - FTS → `bm25(items_fts)` ascending.
 - Query embedding → cosine over every valid stored vector (all scores are collected, then
   sorted) → RRF with `k = 60` → top `limit`.
+- When search descriptions are enabled, two more ranked lists join the fusion: caption FTS
+  (`bm25(captions_fts)`) and caption vectors (text embeddings of the generated phrase). Both
+  use weight `0.5`; OCR FTS and item vectors keep weight `1.0`. With descriptions disabled or
+  cleared the result is exactly the original two-list fusion.
 - Screenshot rows embed the image itself through the pinned EmbeddingGemma-2 projector; if the
-  projector is missing or incompatible, they fall back to OCR-text vectors.
+  projector is missing or incompatible, they fall back to OCR-text vectors. Captions never
+  replace OCR text or these vectors.
 - FTS results are shown immediately; semantic results update when the embedder answers.
 - If the embedder is absent or cannot start, search remains FTS-only. Never refuse to start.
 
@@ -207,15 +212,20 @@ second navigation page, so there is no second window and no dialog stacking.
   search; Ctrl+A selects all; Delete forgets the selection when the list has focus, Ctrl is
   held, or the search field is empty.
 - A text preview shows the full stored text with a Copy action. An image preview reads the
-  manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
+  manager-owned full-resolution file, falling back to the stored thumbnail if it is missing, and
+  offers an **Extract with VLM** menu. Image rows have the same submenu. A result opens another
+  preview page with a Copy action and is never written to history automatically.
 - Settings is a lazily-built in-window navigation page. It shows database counts/storage and
   llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
   image files; can optimize the database, rebuild FTS, reindex missing/malformed text/image
   embeddings, start/restart/stop the embedding child, edit its idle timeout, and record/reset the
   five global hotkeys. The hotkey editor checks for duplicate clipshot bindings and conflicts
   against GNOME Shell, window-manager and media-key schemas, and can restore GNOME's screenshot
-  shortcuts. DB checks and maintenance run on `spawn_blocking`; reindex and server actions run
-  on the Tokio runtime and post progress back to the GTK thread.
+  shortcuts. The **Image understanding** group shows the VLM model/server, toggles image actions
+  and search descriptions, chooses sparse/all description coverage, generates or clears
+  descriptions, and edits the VLM idle timeout. DB checks and maintenance run on
+  `spawn_blocking`; reindex, caption generation and server actions run on the Tokio runtime and
+  post progress back to the GTK thread.
 - Indexing status is not polled. `Item.embedded` is true only for a valid 256-d vector, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
@@ -250,14 +260,33 @@ CREATE TABLE vectors (
   item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
   vec BLOB NOT NULL
 );
+
+CREATE TABLE captions (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE captions_fts USING fts5(
+  text, content='captions', content_rowid='item_id',
+  tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE caption_vectors (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  vec BLOB NOT NULL
+);
 ```
 
-Triggers keep `items_fts` in sync on insert/delete/text update. Dedupe is by SHA-256: a
-duplicate copy bumps `ts` and `source_app`, and repairs a missing/old path, OCR text or
+Triggers keep `items_fts` in sync on insert/delete/text update. Captions have their own table,
+FTS index and vectors; clearing them never touches `items.text` or `vectors`. Dedupe is by
+SHA-256: a duplicate copy bumps `ts` and `source_app`, and repairs a missing/old path, OCR text or
 thumbnail instead of inserting another row. `Forget` (single or a multi-selection) deletes the
-rows in one transaction, along with the FTS entries, vectors and manager-owned image copies; FTS
-triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never deleted. Batch
-Copy includes text rows only and never image OCR text.
+rows in one transaction, along with the FTS entries, vectors, captions and manager-owned image
+copies; FTS triggers and `ON DELETE CASCADE` handle the children. A Pictures file is never
+deleted. Batch Copy includes text rows only and never image OCR text.
 
 Text rows live forever. Image rows keep the thumb, the manager-owned path and OCR text that is
 used only for search; the manager never displays it. Full images live under
@@ -277,8 +306,11 @@ image at all.
   embedding request starts a fresh server. An idle monitor checks every 30 seconds and stops the
   child after `llama_idle_minutes` without a request (default 10, `0` disables); an active
   request guard prevents stopping mid-embed. The Settings page can also stop/restart it
-  manually, and `Quit`/`--backfill` stop it explicitly. There is no failure backoff yet. VLM
-  would be a second, lazy child later.
+  manually, and `Quit`/`--backfill` stop it explicitly. There is no failure backoff yet.
+- The VLM is a second lazy child with its own health check, short idle timeout (default 3
+  minutes), Settings start/stop, and explicit stop on `Quit`/`--backfill`. Requests are
+  serialised inside `src/vlm.rs`. Image actions run only from the manager; caption generation
+  runs in a background worker and never blocks ingest.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
   --show` (and the desktop entry) activates the resident instance through `ShowHistory`. The
   extension watches `org.clipshot.App` and adds the panel button plus hotkeys only while that
@@ -298,7 +330,7 @@ image at all.
 | extension | app runs; history/search still work; no clipboard events, hotkeys, capture or paste |
 | OCR models | text clipboard/history/search still work; OCR action is unavailable; images still save/copy/embed but lose keyword text |
 | embedder/llama.cpp | FTS-only search; no semantic ranking |
-| VLM | experimental probe only; no product action; everything else works |
+| VLM | image actions hidden; no caption generation; existing captions still searchable; everything else works |
 | DB write error | log ID/error; never crash the UI |
 
 ## Performance notes
@@ -323,12 +355,12 @@ configured idle timeout stops it (default 10 minutes, `0` disables). The next em
 cold-starts it again. The Settings page can stop/restart it manually. Failure backoff and finer
 resource tuning are still planned.
 
-The experimental VLM child is separate and starts lazily on the first probe/action request. It
-loads VisionPsy2-850M plus its mmproj, is not started by normal history/search use, and the
-probe stops it explicitly. See `src/vlm.rs` and ADR-025.
+The VLM child is separate and starts lazily on the first image action, Settings start, or
+caption request. It loads VisionPsy2-850M plus its mmproj, stops after the VLM idle timeout, and
+is stopped explicitly by `Quit`/`--backfill`. See `src/vlm.rs` and ADR-026.
 
 ## Deferred
 
-VLM product integration (probe complete; actions and caption search pending), configurable
+Image actions over multiple selected images, freeform image questions, configurable
 hotkeys/retention, annotation/upload, freeform capture, click-to-pick window, repeat-last-region,
 delay capture, and OCR tiling for very large images.

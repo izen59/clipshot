@@ -1,17 +1,18 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, Notify};
 
 use crate::capture::CaptureMode;
 use crate::db::{Db, Item, ReindexItem};
 use crate::infer::Infer;
 use crate::paths::Paths;
 use crate::secrets::SecretFilter;
-use crate::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
+use crate::settings::{HealthReport, HotkeyBinding, SettingsSnapshot, VlmSnapshot};
+use crate::vlm::{self, ImageAction, Vlm, CAPTION_MODEL, CAPTION_PROMPT_VERSION};
 
 /// Retention for manager-owned clipboard images: age out unpinned rows.
 const MAX_IMAGE_ITEMS: usize = 500;
@@ -35,16 +36,37 @@ pub enum UiCommand {
     SetPinned(String, bool),
     Forget(String),
     Refresh,
-    SearchResults { generation: u64, items: Vec<Item> },
-    SearchFailed { generation: u64 },
-    EmbeddingChanged { id: i64, state: EmbeddingState },
+    SearchResults {
+        generation: u64,
+        items: Vec<Item>,
+    },
+    SearchFailed {
+        generation: u64,
+    },
+    EmbeddingChanged {
+        id: i64,
+        state: EmbeddingState,
+    },
+    VlmResult {
+        id: i64,
+        action: ImageAction,
+        text: String,
+    },
+    VlmFailed {
+        id: i64,
+        action: ImageAction,
+        message: String,
+    },
+    CaptionIndexed {
+        id: i64,
+    },
     Settings(SettingsEvent),
     Quit,
 }
 
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
-    Snapshot(SettingsSnapshot),
+    Snapshot(Box<SettingsSnapshot>),
     Health(HealthReport),
     Hotkeys(Vec<HotkeyBinding>),
     ReindexProgress {
@@ -54,6 +76,17 @@ pub enum SettingsEvent {
     },
     ReindexFinished {
         indexed: usize,
+        failed: usize,
+        total: usize,
+        error: Option<String>,
+    },
+    CaptionProgress {
+        done: usize,
+        total: usize,
+        failed: usize,
+    },
+    CaptionFinished {
+        added: usize,
         failed: usize,
         total: usize,
         error: Option<String>,
@@ -77,6 +110,16 @@ pub struct AppHandle {
     embedding: Arc<Mutex<HashMap<i64, EmbeddingState>>>,
     reindexing: Arc<AtomicBool>,
     server_action: Arc<AtomicBool>,
+    vlm_server_action: Arc<AtomicBool>,
+    vlm: Arc<Vlm>,
+    vlm_actions: Arc<AtomicBool>,
+    vlm_captions: Arc<AtomicBool>,
+    vlm_caption_all: Arc<AtomicBool>,
+    vlm_action_active: Arc<AtomicBool>,
+    captioning: Arc<AtomicBool>,
+    caption_epoch: Arc<AtomicU64>,
+    caption_notify: Arc<Notify>,
+    caption_attempted: Arc<Mutex<HashSet<i64>>>,
 }
 
 impl AppHandle {
@@ -86,6 +129,7 @@ impl AppHandle {
         paths: Arc<Paths>,
         filter: Arc<SecretFilter>,
         infer: Arc<Infer>,
+        vlm: Arc<Vlm>,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
@@ -100,6 +144,16 @@ impl AppHandle {
             embedding: Arc::new(Mutex::new(HashMap::new())),
             reindexing: Arc::new(AtomicBool::new(false)),
             server_action: Arc::new(AtomicBool::new(false)),
+            vlm_server_action: Arc::new(AtomicBool::new(false)),
+            vlm,
+            vlm_actions: Arc::new(AtomicBool::new(true)),
+            vlm_captions: Arc::new(AtomicBool::new(false)),
+            vlm_caption_all: Arc::new(AtomicBool::new(false)),
+            vlm_action_active: Arc::new(AtomicBool::new(false)),
+            captioning: Arc::new(AtomicBool::new(false)),
+            caption_epoch: Arc::new(AtomicU64::new(0)),
+            caption_notify: Arc::new(Notify::new()),
+            caption_attempted: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -111,6 +165,336 @@ impl AppHandle {
 
     fn send_settings(&self, event: SettingsEvent) {
         self.send(UiCommand::Settings(event));
+    }
+
+    /// Apply the config loaded at startup without rewriting `config.json`.
+    pub fn configure_vlm(
+        &self,
+        actions: bool,
+        captions: bool,
+        caption_all: bool,
+        idle_minutes: u64,
+    ) {
+        self.vlm_actions.store(actions, Ordering::SeqCst);
+        self.vlm_captions.store(captions, Ordering::SeqCst);
+        self.vlm_caption_all.store(caption_all, Ordering::SeqCst);
+        self.vlm.set_idle_minutes(idle_minutes);
+    }
+
+    pub fn vlm_ready(&self) -> bool {
+        vlm::status(&self.paths).ready
+    }
+
+    pub fn vlm_actions_enabled(&self) -> bool {
+        self.vlm_actions.load(Ordering::SeqCst) && self.vlm_ready()
+    }
+
+    pub fn captions_enabled(&self) -> bool {
+        self.vlm_captions.load(Ordering::SeqCst)
+    }
+
+    pub fn set_vlm_actions(&self, enabled: bool) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        config.vlm_actions = enabled;
+        crate::secrets::save_config(&self.paths.config_path, &config)?;
+        self.vlm_actions.store(enabled, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn set_vlm_captions(&self, enabled: bool) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        config.vlm_captions = enabled;
+        crate::secrets::save_config(&self.paths.config_path, &config)?;
+        self.vlm_captions.store(enabled, Ordering::SeqCst);
+        if enabled {
+            self.clear_caption_attempts();
+            self.notify_caption_worker();
+        }
+        Ok(())
+    }
+
+    pub fn set_vlm_caption_all(&self, all: bool) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        config.vlm_caption_all = all;
+        crate::secrets::save_config(&self.paths.config_path, &config)?;
+        self.vlm_caption_all.store(all, Ordering::SeqCst);
+        self.clear_caption_attempts();
+        self.notify_caption_worker();
+        Ok(())
+    }
+
+    pub fn set_vlm_idle_minutes(&self, minutes: u64) -> anyhow::Result<()> {
+        let mut config = crate::secrets::load_config(&self.paths.config_path)?;
+        config.vlm_idle_minutes = minutes;
+        crate::secrets::save_config(&self.paths.config_path, &config)?;
+        self.vlm.set_idle_minutes(minutes);
+        Ok(())
+    }
+
+    pub fn run_vlm_action(&self, id: i64, action: ImageAction) {
+        if self.vlm_action_active.swap(true, Ordering::SeqCst) {
+            self.send(UiCommand::VlmFailed {
+                id,
+                action,
+                message: "Another image action is already running".to_owned(),
+            });
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let started = Instant::now();
+            let result: anyhow::Result<String> = async {
+                let item = handle
+                    .db
+                    .items_by_ids(&[id])?
+                    .into_iter()
+                    .next()
+                    .context("image row not found")?;
+                if item.kind != "image" {
+                    bail!("not an image row");
+                }
+                let path = item.path.context("image row has no stored file")?;
+                let read_path = path.clone();
+                let bytes = tokio::task::spawn_blocking(move || std::fs::read(&read_path))
+                    .await
+                    .map_err(|error| anyhow::anyhow!("image read task failed: {error}"))??;
+                let mime = crate::vlm::mime_for_path(std::path::Path::new(&path));
+                handle.vlm.run(action, &bytes, mime).await
+            }
+            .await;
+
+            handle.vlm_action_active.store(false, Ordering::SeqCst);
+            match result {
+                Ok(text) => {
+                    eprintln!(
+                        "clipshot: VLM {} for item {id} in {} ms",
+                        action.label(),
+                        started.elapsed().as_millis()
+                    );
+                    handle.send(UiCommand::VlmResult { id, action, text });
+                }
+                Err(error) => {
+                    eprintln!(
+                        "clipshot: VLM {} for item {id} failed: {error}",
+                        action.label()
+                    );
+                    handle.send(UiCommand::VlmFailed {
+                        id,
+                        action,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn clear_caption_attempts(&self) {
+        if let Ok(mut attempted) = self.caption_attempted.lock() {
+            attempted.clear();
+        }
+    }
+
+    fn notify_caption_worker(&self) {
+        self.caption_notify.notify_one();
+    }
+
+    /// Background caption generation. It only runs when enabled, never blocks
+    /// ingest, and skips an image that already failed in this process.
+    pub fn start_caption_worker(&self) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            loop {
+                if handle.captions_enabled()
+                    && !handle.captioning.load(Ordering::SeqCst)
+                    && handle.vlm_ready()
+                {
+                    let sparse = !handle.vlm_caption_all.load(Ordering::SeqCst);
+                    let pending = handle
+                        .db
+                        .images_missing_caption(
+                            MAX_IMAGE_ITEMS as u32,
+                            sparse,
+                            CAPTION_PROMPT_VERSION,
+                        )
+                        .unwrap_or_default();
+                    let attempted = handle
+                        .caption_attempted
+                        .lock()
+                        .map(|set| set.clone())
+                        .unwrap_or_default();
+                    let item = pending
+                        .into_iter()
+                        .find(|item| !attempted.contains(&item.id));
+
+                    if let Some(item) = item {
+                        match handle.caption_one(&item).await {
+                            Ok(()) => {
+                                handle.send(UiCommand::CaptionIndexed { id: item.id });
+                                continue;
+                            }
+                            Err(error) => {
+                                eprintln!("clipshot: caption item {} failed: {error}", item.id);
+                                if let Ok(mut attempted) = handle.caption_attempted.lock() {
+                                    attempted.insert(item.id);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                tokio::select! {
+                    _ = handle.caption_notify.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                }
+            }
+        });
+    }
+
+    async fn caption_one(&self, item: &ReindexItem) -> anyhow::Result<()> {
+        let epoch = self.caption_epoch.load(Ordering::SeqCst);
+        let path = item.path.as_deref().context("image path missing")?;
+        let read_path = path.to_owned();
+        let bytes = tokio::task::spawn_blocking(move || std::fs::read(&read_path))
+            .await
+            .map_err(|error| anyhow::anyhow!("image read task failed: {error}"))??;
+        let mime = crate::vlm::mime_for_path(std::path::Path::new(path));
+        let caption = self.vlm.caption(&bytes, mime).await?;
+        if self.caption_epoch.load(Ordering::SeqCst) != epoch {
+            bail!("caption generation was cleared");
+        }
+        self.db
+            .set_caption(item.id, &caption, CAPTION_MODEL, CAPTION_PROMPT_VERSION)?;
+
+        match self.infer.embed_document(&caption).await {
+            Ok(vector) => {
+                if let Err(error) = self.db.set_caption_vector(item.id, &vector) {
+                    eprintln!(
+                        "clipshot: storing caption vector for item {} failed: {error}",
+                        item.id
+                    );
+                }
+            }
+            Err(error) => eprintln!(
+                "clipshot: caption embedding unavailable for item {}: {error}",
+                item.id
+            ),
+        }
+        Ok(())
+    }
+
+    /// One-shot generation used by Settings. The continuous worker pauses while
+    /// this runs so the two paths cannot caption the same row concurrently.
+    pub fn generate_captions(&self) {
+        if !self.vlm_ready() {
+            self.send_settings(SettingsEvent::Message {
+                text: "Captions need the VLM model and llama-server".to_owned(),
+                error: true,
+            });
+            return;
+        }
+        if self.captioning.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "Caption generation is already running".to_owned(),
+                error: false,
+            });
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let sparse = !handle.vlm_caption_all.load(Ordering::SeqCst);
+            let total = handle
+                .db
+                .stats()
+                .map(|stats| stats.missing_captions)
+                .unwrap_or(0)
+                .max(0) as usize;
+            let mut attempted = HashSet::new();
+            let mut done = 0usize;
+            let mut added = 0usize;
+            let mut failed = 0usize;
+            let mut fatal = None;
+
+            loop {
+                let pending = match handle.db.images_missing_caption(
+                    MAX_IMAGE_ITEMS as u32,
+                    sparse,
+                    CAPTION_PROMPT_VERSION,
+                ) {
+                    Ok(items) => items,
+                    Err(error) => {
+                        fatal = Some(format!("Could not read pending images: {error}"));
+                        break;
+                    }
+                };
+                let next: Vec<ReindexItem> = pending
+                    .into_iter()
+                    .filter(|item| attempted.insert(item.id))
+                    .collect();
+                if next.is_empty() {
+                    break;
+                }
+
+                for item in next {
+                    match handle.caption_one(&item).await {
+                        Ok(()) => added += 1,
+                        Err(error) => {
+                            eprintln!("clipshot: caption item {} failed: {error}", item.id);
+                            failed += 1;
+                        }
+                    }
+                    done += 1;
+                    handle.send_settings(SettingsEvent::CaptionProgress {
+                        done,
+                        total: total.max(done),
+                        failed,
+                    });
+                }
+            }
+
+            handle.captioning.store(false, Ordering::SeqCst);
+            handle.send_settings(SettingsEvent::CaptionFinished {
+                added,
+                failed,
+                total: total.max(done),
+                error: fatal,
+            });
+            handle.send(UiCommand::Refresh);
+            handle.settings_snapshot();
+        });
+    }
+
+    pub fn clear_captions(&self) {
+        if self.captioning.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "Wait for caption generation to finish before clearing".to_owned(),
+                error: false,
+            });
+            return;
+        }
+
+        let handle = self.clone();
+        self.caption_epoch.fetch_add(1, Ordering::SeqCst);
+        self.runtime.spawn_blocking(move || {
+            let result = handle.db.clear_captions();
+            handle.captioning.store(false, Ordering::SeqCst);
+            match result {
+                Ok(removed) => {
+                    handle.clear_caption_attempts();
+                    handle.send_settings(SettingsEvent::Message {
+                        text: format!("Cleared {removed} image description(s)"),
+                        error: false,
+                    });
+                    handle.send(UiCommand::Refresh);
+                    handle.settings_snapshot();
+                }
+                Err(error) => handle.send_settings(SettingsEvent::Message {
+                    text: format!("Could not clear image descriptions: {error}"),
+                    error: true,
+                }),
+            }
+        });
     }
 
     /// Current embedding state for a row. The DB flag is the durable source of
@@ -241,14 +625,44 @@ impl AppHandle {
                     handle.infer.server_status().await
                 }
             };
+            let vlm_server = match handle.vlm.health().await {
+                Ok(status) => status,
+                Err(error) => {
+                    eprintln!("clipshot: VLM health check failed: {error}");
+                    handle.vlm.server_status().await
+                }
+            };
+            let status = vlm::status(&handle.paths);
+            let stats = handle.db.stats().unwrap_or_default();
+            let vlm = VlmSnapshot {
+                binary: status.binary.map(|path| path.display().to_string()),
+                model: status.model.display().to_string(),
+                model_ready: status.model.is_file(),
+                mmproj: status.mmproj.display().to_string(),
+                mmproj_ready: status.mmproj.is_file(),
+                log_path: handle
+                    .paths
+                    .data_dir
+                    .join("llama-vlm.log")
+                    .display()
+                    .to_string(),
+                server: vlm_server,
+                idle_minutes: handle.vlm.idle_minutes(),
+                actions: handle.vlm_actions.load(Ordering::SeqCst),
+                captions: handle.vlm_captions.load(Ordering::SeqCst),
+                caption_all: handle.vlm_caption_all.load(Ordering::SeqCst),
+                caption_count: stats.captions,
+                image_count: stats.image_items,
+            };
 
             match crate::settings::snapshot(
                 &handle.db,
                 &handle.paths,
                 server,
                 handle.infer.idle_minutes(),
+                vlm,
             ) {
-                Ok(snapshot) => handle.send_settings(SettingsEvent::Snapshot(snapshot)),
+                Ok(snapshot) => handle.send_settings(SettingsEvent::Snapshot(Box::new(snapshot))),
                 Err(error) => handle.send_settings(SettingsEvent::Message {
                     text: format!("Could not read settings: {error}"),
                     error: true,
@@ -264,7 +678,9 @@ impl AppHandle {
         self.runtime.spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                if handle.infer.sleep_if_idle().await {
+                let embed_slept = handle.infer.sleep_if_idle().await;
+                let vlm_slept = handle.vlm.sleep_if_idle().await;
+                if embed_slept || vlm_slept {
                     handle.settings_snapshot();
                 }
             }
@@ -273,6 +689,10 @@ impl AppHandle {
 
     pub fn idle_minutes(&self) -> u64 {
         self.infer.idle_minutes()
+    }
+
+    pub fn vlm_idle_minutes(&self) -> u64 {
+        self.vlm.idle_minutes()
     }
 
     pub fn set_idle_minutes(&self, minutes: u64) -> anyhow::Result<()> {
@@ -591,6 +1011,64 @@ impl AppHandle {
         });
     }
 
+    pub fn restart_vlm_server(&self) {
+        if self.vlm_server_action.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "VLM server action is already running".to_owned(),
+                error: false,
+            });
+            self.settings_snapshot();
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let event = match handle.vlm.restart().await {
+                Ok(status) => SettingsEvent::Message {
+                    text: format!(
+                        "VLM server started on 127.0.0.1:{} ({})",
+                        status.port.unwrap_or(0),
+                        if status.gpu { "GPU" } else { "CPU" }
+                    ),
+                    error: false,
+                },
+                Err(error) => SettingsEvent::Message {
+                    text: format!("Could not start VLM server: {error}"),
+                    error: true,
+                },
+            };
+            handle.vlm_server_action.store(false, Ordering::SeqCst);
+            handle.send_settings(event);
+            handle.settings_snapshot();
+        });
+    }
+
+    pub fn stop_vlm_server(&self) {
+        if self.vlm_server_action.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "VLM server action is already running".to_owned(),
+                error: false,
+            });
+            self.settings_snapshot();
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let stopped = handle.vlm.stop().await;
+            handle.vlm_server_action.store(false, Ordering::SeqCst);
+            handle.send_settings(SettingsEvent::Message {
+                text: if stopped {
+                    "VLM server stopped".to_owned()
+                } else {
+                    "VLM server was not running".to_owned()
+                },
+                error: false,
+            });
+            handle.settings_snapshot();
+        });
+    }
+
     /// Ask the extension to set the clipboard, restore the remembered focus and
     /// inject the paste shortcut. The extension is the only component allowed
     /// to do this while clipshot is unfocused.
@@ -767,6 +1245,9 @@ impl AppHandle {
             self.embed_image_item(id, bytes, mime, text);
         }
         self.prune_images();
+        if self.captions_enabled() {
+            self.notify_caption_worker();
+        }
         self.send(UiCommand::Refresh);
         Ok(())
     }
@@ -938,7 +1419,9 @@ impl AppHandle {
         query: &str,
         limit: u32,
     ) -> anyhow::Result<Vec<(String, String, f64)>> {
-        let results = crate::search::hybrid(&self.db, &self.infer, query, limit).await?;
+        let results =
+            crate::search::hybrid(&self.db, &self.infer, query, limit, self.captions_enabled())
+                .await?;
         Ok(results
             .into_iter()
             .map(|(item, score)| (item.id.to_string(), item.display_text(), score))
@@ -980,13 +1463,19 @@ impl AppHandle {
         kind: Option<&str>,
         pinned_only: bool,
     ) -> anyhow::Result<Vec<Item>> {
-        Ok(
-            crate::search::hybrid_filtered(&self.db, &self.infer, query, limit, kind, pinned_only)
-                .await?
-                .into_iter()
-                .map(|(item, _)| item)
-                .collect(),
+        Ok(crate::search::hybrid_filtered(
+            &self.db,
+            &self.infer,
+            query,
+            limit,
+            kind,
+            pinned_only,
+            self.captions_enabled(),
         )
+        .await?
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect())
     }
 
     fn embed_item(&self, id: i64, text: String) {
@@ -1316,6 +1805,7 @@ mod tests {
             Arc::new(paths.clone()),
             filter,
             Arc::new(Infer::new(paths.clone())),
+            Arc::new(Vlm::new(paths.clone())),
             runtime.handle().clone(),
         );
 

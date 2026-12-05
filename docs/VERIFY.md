@@ -449,9 +449,7 @@ gnome-extensions info clipshot@izen.local
 
 Expected: service active, extension enabled, one logout/login after first install.
 
-## 8. VLM probe (experimental)
-
-This is a dev-only check; it does not touch history, OCR, embeddings or the manager UI.
+## 8. VLM probe (dev-only)
 
 ```bash
 ./scripts/fetch-models.sh --vlm
@@ -465,13 +463,34 @@ Expected:
   short search caption.
 - A table image yields a correct Markdown table; a code screenshot yields exact code; equations
   yield LaTeX; a receipt yields JSON; rotated text and cursive handwriting are transcribed.
-- CSV and translation are expected to be unreliable at 850M (commas split number fields; short
-  phrases mistranslate). Do not treat those outputs as product-ready.
 - No VLM output appears in the app or its journal; only the manual probe prints it.
 
-The app must not start the VLM child during normal history or search use.
+## 9. VLM image actions and search descriptions
 
-## 9. Troubleshooting
+1. `./scripts/fetch-models.sh --vlm`, restart clipshot, open Settings → **Image understanding**.
+   The VLM model and projector must show `ready`; the server can be started/stopped here.
+2. Right-click an image row (or use its ⋮ menu): **Extract with VLM** must list Markdown, code,
+   LaTeX, JSON, Read text again and Describe. The image preview header has the same menu.
+3. Choose **Copy as code** on a code screenshot. A `VLM · Code` preview must open with the exact
+   code in a monospace view; the Copy button sets the clipboard. The result must not create a
+   history row by itself.
+4. Run **Read text again** on a handwritten page and compare with OCR: expect punctuation,
+   spelling and paragraph structure to improve substantially.
+5. Enable **Search descriptions**. With **Describe every image** off, only images with missing or
+   very short OCR text are described; turn it on to describe everything. Settings must show the
+   described/total count and progress when **Generate** is used.
+6. Copy an image with no OCR text, wait for its caption, and search for a word from that caption.
+   The image row must appear and still render as `[image]`; the description must never be shown.
+7. Disable descriptions or press **Clear**: caption rows disappear, keyword/vector search returns
+   to its previous results, and OCR text/image vectors are untouched.
+8. Set **Sleep after** for the VLM, leave it idle, and confirm the server stops; the next action
+   restarts it. `Quit` must leave no `llama-server` child behind.
+9. `clipshot --doctor` must report `vlm: ok`; `clipshot --backfill` must generate missing
+   descriptions when search descriptions are enabled.
+10. The journal must contain IDs, timings and error classes only — never image text, captions or
+    action results.
+
+## 10. Troubleshooting
 
 | Symptom | Check |
 |---|---|

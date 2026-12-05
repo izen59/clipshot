@@ -2,7 +2,7 @@
 
 GNOME-only clipboard history with OCR capture and hybrid search. One resident Rust process plus a thin GNOME Shell extension.
 
-> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance, embedding-server controls and hotkey editing, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. Work after v1: a formal four-app paste matrix and the optional VLM layer (currently an experimental probe; see Models).
+> **Status: v1 feature-complete.** The app has three separate tools sharing one process: a screenshot tool, an OCR tool, and a clipboard manager. Screenshots only save a PNG to `~/Pictures/clipshot` and copy it to the clipboard; the clipboard manager observes that copy and creates the history row. Clipboard text is ingested after secret filtering, and supported raster images (PNG/JPEG/WebP/BMP) are ingested. The manager keeps its own independent, byte-for-byte copy of each image under `$XDG_DATA_HOME/clipshot/images`, preserving the original format. Image OCR is stored for search only and never shown. Text and images are embedded with EmbeddingGemma-2; search is hybrid FTS/vector; pin/forget/pause and paste injection are in place. The clipboard manager window has hybrid search, kind/pinned filters, row actions, Ctrl/Shift multi-select with batch copy/pin/forget, text and image previews, a pause banner, a Settings page with database health/maintenance, embedding-server controls and hotkey editing, empty states and per-item embedding status. The nested harness verifies capture, clipboard ingestion and search; the manager, settings, retry and icon checks were exercised in the nested shell. The optional VisionPsy2 VLM adds image actions (Markdown, code, LaTeX, JSON, read text, description) and opt-in search descriptions. Work after v1: the formal four-app paste matrix.
 
 ## Why both a Rust app and an extension?
 
@@ -99,18 +99,21 @@ projection_dim 512, and works with the Unsloth Q8 text model. Do **not** use the
 projection_dim 1024 and no audio, and llama.cpp rejects it. The old official revision
 `bfcd298762` also works, but Unsloth is the consistent source.
 
-The VLM is optional and still experimental. `./scripts/fetch-models.sh --vlm` downloads
-VisionPsy2-850M q5_k_m-imat plus its mmproj (~692 MB). Judge it with the dev probe before any
-product wiring:
+The VLM is optional. `./scripts/fetch-models.sh --vlm` downloads VisionPsy2-850M
+q5_k_m-imat plus its mmproj (~692 MB). When installed, image rows and the image preview offer
+**Extract with VLM**: copy as Markdown, code, LaTeX or JSON, read text again, or describe the
+image. Every result opens a read-only preview with a Copy button. Settings can also enable
+hidden **search descriptions**; new images get a short phrase indexed for search, and the phrase
+is never displayed. The VLM runs in its own on-demand `llama-server` child.
+
+The dev probe remains available for quality checks:
 
 ```bash
 cargo run --no-default-features --example vlm_probe -- --dir /path/to/images
 ```
 
-The probe prints latency and output for Markdown, code, LaTeX, JSON, CSV, translation,
-description, read-text and a short search caption. It starts its own `llama-server` child and
-stops it at the end. No VLM action is wired into the manager yet; see `docs/DECISIONS.md`
-ADR-025 for the measured strengths and weaknesses.
+It prints latency and output for the supported actions and a search caption. See
+`docs/DECISIONS.md` ADR-025/ADR-026 for the measured strengths and the additive caption design.
 
 Models default to `${XDG_DATA_HOME:-$HOME/.local/share}/clipshot/models`; override with
 `CLIPSHOT_MODEL_DIR`.
@@ -199,7 +202,9 @@ and aged out oldest-first. Shortcuts are in
 ## Clipboard manager
 
 `Super+Shift+V` presents the manager. The search field searches text and image contents; FTS
-matches appear first, then the hybrid embedding ranking updates the list when it is ready.
+matches appear first, then the hybrid embedding ranking updates the list when it is ready. When
+**Search descriptions** is enabled, generated image descriptions add keyword and semantic ranks
+at lower weight; they never replace OCR or image vectors.
 
 - **Filters:** All, Text, Images and Pinned. The filter is applied to the history query and to
   the semantic results.
@@ -212,11 +217,13 @@ matches appear first, then the hybrid embedding ranking updates the list when it
   Forget. Right-click or ⋮ offers the same batch actions. Clicking empty space or pressing Escape
   clears a multi-selection.
 - **Row actions:** the ⋮ button or a right-click offers Paste/Copy/Preview for text,
-  Open Preview for images, Pin/Unpin and Forget. Right-clicking an unselected row while several
-  rows are selected makes that row the only selection.
+  Open Preview for images, Pin/Unpin and Forget. Image menus also have **Extract with VLM**
+  with Markdown, code, LaTeX, JSON, read text and describe. Right-clicking an unselected row
+  while several rows are selected makes that row the only selection.
 - **Previews:** text opens a read-only preview with a Copy button; an image opens the
-  full-resolution manager copy in an in-window preview page. The back button returns to the
-  list. Image OCR text is never shown.
+  full-resolution manager copy in an in-window preview page, with an **Extract with VLM** menu
+  in the header. A VLM result opens its own preview with a Copy button. The back button returns
+  to the list. Image OCR and search-description text are never shown.
 - **Pause:** the header pause button stops recording and shows a banner with Resume.
 - **Settings:** the main menu opens an in-window Settings page (Ctrl+,). It shows database item,
   vector, storage and image-file counts; checks SQLite integrity, foreign keys, vector sizes and
@@ -226,6 +233,11 @@ matches appear first, then the hybrid embedding ranking updates the list when it
   CPU, and can start/restart or stop it. A **Sleep after** row changes the idle timeout in
   minutes (default 10, `0` disables); the embedding child stops after that quiet period and
   starts again on demand.
+- **Image understanding:** when the VLM model is installed, Settings shows the model and its
+  server, toggles image actions, enables hidden **Search descriptions** (off by default), chooses
+  whether every image or only images with little OCR text is described, can generate or clear
+  descriptions, and sets the VLM idle timeout (default 3 minutes). Descriptions are additive:
+  they never replace OCR text or item vectors, and clearing them restores keyword/image search.
 - **Hotkeys:** Settings lists the five global shortcuts. Use the pencil to record a new one
   (Escape cancels, Backspace clears), the reset button to restore the clipshot default, or
   **Restore GNOME screenshot shortcuts** to reset GNOME's Print bindings and clear conflicting

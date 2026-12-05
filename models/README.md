@@ -16,11 +16,11 @@ Total for OCR + embeddings: **~855 MiB / 896 MB** (30 MB OCR, 310 MB text, 530 M
 | Image projector (Unsloth, as downloaded) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,120 | `90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460` |
 | Same projector after first start (vision-only metadata) | `embed/mmproj-embeddinggemma-2-Q8_0.gguf` | 554,821,120 | `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a309244ace65f742` |
 
-Deferred VLM (`--vlm`, not part of v1):
+Optional VLM (`--vlm`, image actions and search descriptions; ~692 MB):
 
 | Purpose | File | Size | SHA-256 |
 |---|---|---:|---|
-| Table VLM | `vlm/VisionPsy2-850M-q5_k_m-imat.gguf` | 577,999,072 | `daf295e7eddfa602a4347d0bd37ea15db8ad31b92db1201545dde3701a9b0d32` |
+| Vision-language model | `vlm/VisionPsy2-850M-q5_k_m-imat.gguf` | 577,999,072 | `daf295e7eddfa602a4347d0bd37ea15db8ad31b92db1201545dde3701a9b0d32` |
 | VLM projector | `vlm/mmproj-VisionPsy2-850M-q8.gguf` | 113,564,288 | `fb80f1cd24bc14b359cc19e5507bcd27b002b52bf82efe9e2810fed435cbc5d8` |
 
 Both text weights and projector are Unsloth. Unsloth’s projector is `gemma4v`, projection_dim

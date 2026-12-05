@@ -286,7 +286,7 @@ The patched file hash is `6fa5d0913d818ddb9fb161d81661cdbb783f57f4a64744c4a30924
 (original `90e7b023…`). `scripts/fetch-models.sh` accepts either, so it does not re-download a
 patched model. There is no video encoder in the model; video frames are images.
 
-## VLM (experimental)
+## VLM
 
 VisionPsy2-850M is `qwen35` (LM) + `qwen3vl_merger` (mmproj) and runs on the same b12994 Vulkan
 build. `src/vlm.rs` starts a second `llama-server` with:
@@ -306,10 +306,16 @@ about 1 s of server start/model load; the child uses ~1.2 GB VRAM. The server lo
 `~/.local/share/clipshot/llama-vlm.log`.
 
 Translation of short French/German phrases is unreliable, and CSV output ignores quoting for
-thousands separators and invents chart values. See ADR-025; do not treat those two as
-product-ready. On a 1080×1440 cursive handwriting page, read-text took ~3.0 s and made one
-substantive word error (`rouse` → `reuse`), while OCR produced dozens; Markdown also preserved
-the title and paragraph breaks.
+thousands separators and invents chart values; neither action is shipped. See ADR-025/ADR-026.
+On a 1080×1440 cursive handwriting page, read-text took ~3.0 s and made one substantive word
+error (`rouse` → `reuse`), while OCR produced dozens; Markdown also preserved the title and
+paragraph breaks.
+
+Image actions use the same child. Search descriptions are opt-in (`vlm_captions`, default false)
+and default to `sparse` coverage (`vlm_caption_all`, default false): only images with OCR text
+missing or under 80 characters are described. Captions live in `captions`, `captions_fts` and
+`caption_vectors`; search adds them at RRF weight 0.5. The VLM idle timeout is
+`vlm_idle_minutes` (default 3) and is independent of the embedding child.
 
 ## Screenshot feedback
 

@@ -158,19 +158,23 @@ There is no soft-delete and no trash. The database operation is immediate. Verif
 - Licenses: PP-OCRv6 and EmbeddingGemma-2 Apache-2.0; VisionPsy2 Apache-2.0; llama.cpp MIT.
   The project's own license is intentionally undecided.
 
-## VLM (experimental)
+## VLM
 
 - The VLM probe is a manual developer tool; it may print fixture output to the terminal.
 - The resident app must never log VLM prompts, captions or action results; log IDs, timings and
   error classes only.
-- If captions or actions ship, captions are hidden local search metadata like OCR text: never
-  displayed on image rows, never sent over the network, and removed by clearing the feature.
+- Captions are hidden local search metadata like OCR text: never displayed on image rows, never
+  sent over the network, and removed by clearing the feature. Action results are shown only in
+  the user-initiated preview and copied only on request.
 - The VLM child only talks to `127.0.0.1`; it adds no network egress.
 
 ## Failure modes
 
 - Missing models → OCR/semantic features disabled; text history still works.
 - Missing llama-server → FTS-only; no crash.
+- Missing VLM model → image actions hidden; captions stop; OCR/vector search unaffected.
+- Caption generation failure → that image is skipped for the run; no OCR, item vector or row is
+  changed. Clearing descriptions removes only caption data.
 - Database write failure → log IDs/error class; do not log contents; do not corrupt the DB.
 - Extension absent → app still runs, history/search work, but there are no clipboard events,
   hotkeys, capture or paste. Capture does not currently fall back to the portal.

@@ -1,35 +1,35 @@
 //! On-demand vision-language actions and optional search captions.
 //!
 //! The VLM is deliberately isolated: it runs its own `llama-server` child, and
-//! nothing here touches OCR text, image embeddings or the existing search
-//! index. Phase 1 only exposes the runtime and prompts so the model can be
-//! evaluated before the UI or caption indexing is wired in.
+//! nothing here touches OCR text, image embeddings or the existing FTS index.
+//! Product code passes requests through `AppHandle`; captions live in their own
+//! database tables and are fused into search as extra ranked lists.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use crate::infer::{base64, find_llama_server, free_port, gpu_present};
+use crate::infer::{base64, find_llama_server, free_port, gpu_present, ServerStatus};
 use crate::paths::Paths;
+
+pub const CAPTION_MODEL: &str = "VisionPsy2-850M-q5_k_m-imat";
+pub const CAPTION_PROMPT_VERSION: i64 = 1;
 
 const CAPTION_PROMPT: &str = "Write one short search phrase in English (max 15 words) describing what this image shows. Include visible text topics, content type (chart, table, code, UI, photo, diagram, receipt) and notable objects or numbers. Do not simply transcribe the visible text. Output only the phrase, without quotation marks or a 'Search for' prefix.";
 
-/// The user-facing actions available on an image row. Phase 1 uses these from
-/// the probe; later phases will map them to the preview dialog.
+/// The user-facing actions available on an image row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageAction {
     Markdown,
     Code,
     Latex,
-    /// Probe-only for now: the model ignores CSV quoting and misreads chart values.
-    Csv,
     Json,
-    /// Probe-only for now: translation is unreliable at 850M.
-    Translate,
     Describe,
     ReadText,
 }
@@ -40,9 +40,7 @@ impl ImageAction {
             Self::Markdown => "Markdown",
             Self::Code => "Code",
             Self::Latex => "LaTeX",
-            Self::Csv => "CSV",
             Self::Json => "JSON",
-            Self::Translate => "Translate to English",
             Self::Describe => "Describe",
             Self::ReadText => "Read text",
         }
@@ -53,9 +51,7 @@ impl ImageAction {
             Self::Markdown => "Convert the content of this image to GitHub-flavored Markdown. Preserve headings, lists, tables, links, and emphasis. If the image contains a table, use a Markdown table. Output only the Markdown, without a code fence or commentary.",
             Self::Code => "Transcribe the code in this image exactly. Preserve indentation, punctuation, and line breaks. Output only the code, without a code fence or commentary.",
             Self::Latex => "Transcribe the mathematical equations in this image as LaTeX. Use $...$ for inline math and $$...$$ for display math. Output only the LaTeX, without commentary.",
-            Self::Csv => "Extract the table data in this image as RFC 4180 CSV. The first row must be column headers. Quote every field that contains a comma, quote, or newline. Preserve values as shown. Output only the CSV, without a code fence or commentary.",
             Self::Json => "Extract the structured data in this image as one JSON object. Use descriptive keys and preserve numbers, dates, and identifiers exactly. Output only the JSON, without a code fence or commentary.",
-            Self::Translate => "What is the English translation of the text in this image? Output only the English translation, preserving line breaks. Do not repeat the original text.",
             Self::Describe => "Describe this image in one sentence of at most 30 words. State the content type, main subject, and visible text topics. Do not guess. Output only the sentence.",
             Self::ReadText => "Transcribe all visible text in this image exactly, preserving reading order and line breaks. Output only the text.",
         }
@@ -108,11 +104,28 @@ pub struct Vlm {
     paths: Paths,
     client: reqwest::Client,
     server: Mutex<Option<Server>>,
+    request: Mutex<()>,
+    idle_minutes: AtomicU64,
+    last_activity: StdMutex<Instant>,
+    active_requests: AtomicUsize,
 }
 
 struct Server {
     child: Child,
     port: u16,
+}
+
+/// Keeps an in-flight request visible to the idle monitor and refreshes the
+/// activity timestamp when it finishes.
+struct ActiveRequest<'a> {
+    vlm: &'a Vlm,
+}
+
+impl Drop for ActiveRequest<'_> {
+    fn drop(&mut self) {
+        self.vlm.active_requests.fetch_sub(1, Ordering::SeqCst);
+        self.vlm.touch();
+    }
 }
 
 impl Vlm {
@@ -125,7 +138,55 @@ impl Vlm {
             paths,
             client,
             server: Mutex::new(None),
+            request: Mutex::new(()),
+            idle_minutes: AtomicU64::new(3),
+            last_activity: StdMutex::new(Instant::now()),
+            active_requests: AtomicUsize::new(0),
         }
+    }
+
+    pub fn idle_minutes(&self) -> u64 {
+        self.idle_minutes.load(Ordering::SeqCst)
+    }
+
+    pub fn set_idle_minutes(&self, minutes: u64) {
+        self.idle_minutes.store(minutes, Ordering::SeqCst);
+        self.touch();
+    }
+
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_activity.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    /// Stop the child if it has been idle long enough and no request is running.
+    pub async fn sleep_if_idle(&self) -> bool {
+        let minutes = self.idle_minutes();
+        if minutes == 0 || self.active_requests.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+
+        let idle = self
+            .last_activity
+            .lock()
+            .map(|last| last.elapsed())
+            .unwrap_or_default();
+        if idle < Duration::from_secs(minutes.saturating_mul(60)) {
+            return false;
+        }
+
+        let mut guard = self.server.lock().await;
+        if self.active_requests.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let Some(mut server) = guard.take() else {
+            return false;
+        };
+        let _ = server.child.start_kill();
+        let _ = server.child.wait().await;
+        eprintln!("clipshot: VLM server slept after {minutes} idle minute(s)");
+        true
     }
 
     pub async fn run(&self, action: ImageAction, bytes: &[u8], mime: &str) -> Result<String> {
@@ -151,6 +212,13 @@ impl Vlm {
         bytes: &[u8],
         mime: &str,
     ) -> Result<String> {
+        // llama-server handles one generation at a time; serialising here also
+        // makes the idle guard simple and keeps action latency predictable.
+        let _request = self.request.lock().await;
+        self.active_requests.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+        let _active = ActiveRequest { vlm: self };
+
         let port = self.ensure_server().await?;
         let encoded = base64(bytes);
         let body = serde_json::json!({
@@ -212,6 +280,77 @@ impl Vlm {
         let port = server.port;
         *guard = Some(server);
         Ok(port)
+    }
+
+    /// Snapshot of the child process without starting it.
+    pub async fn server_status(&self) -> ServerStatus {
+        let mut guard = self.server.lock().await;
+        if let Some(server) = guard.as_mut() {
+            match server.child.try_wait() {
+                Ok(None) => {
+                    return ServerStatus {
+                        running: true,
+                        pid: server.child.id(),
+                        port: Some(server.port),
+                        healthy: None,
+                        gpu: gpu_present(),
+                    };
+                }
+                Ok(Some(_)) => {}
+                Err(error) => eprintln!("clipshot: VLM server status failed: {error}"),
+            }
+            *guard = None;
+        }
+
+        ServerStatus {
+            running: false,
+            pid: None,
+            port: None,
+            healthy: None,
+            gpu: gpu_present(),
+        }
+    }
+
+    pub async fn health(&self) -> Result<ServerStatus> {
+        let mut status = self.server_status().await;
+        let Some(port) = status.port else {
+            return Ok(status);
+        };
+
+        let url = format!("http://127.0.0.1:{port}/health");
+        match tokio::time::timeout(Duration::from_secs(2), self.client.get(&url).send()).await {
+            Ok(Ok(response)) => status.healthy = Some(response.status().is_success()),
+            Ok(Err(error)) => {
+                eprintln!("clipshot: VLM health request failed: {error}");
+                status.healthy = Some(false);
+            }
+            Err(_) => {
+                eprintln!("clipshot: VLM health check timed out");
+                status.healthy = Some(false);
+            }
+        }
+        Ok(status)
+    }
+
+    /// Stop and start a fresh child. Doubles as "start" when stopped.
+    pub async fn restart(&self) -> Result<ServerStatus> {
+        let mut guard = self.server.lock().await;
+        if let Some(mut server) = guard.take() {
+            let _ = server.child.start_kill();
+            let _ = server.child.wait().await;
+        }
+
+        let server = Server::start(&self.paths).await?;
+        let status = ServerStatus {
+            running: true,
+            pid: server.child.id(),
+            port: Some(server.port),
+            healthy: Some(true),
+            gpu: gpu_present(),
+        };
+        *guard = Some(server);
+        self.touch();
+        Ok(status)
     }
 
     /// Stop the child to release RAM/VRAM. The next request starts a new one.

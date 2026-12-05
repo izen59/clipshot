@@ -28,9 +28,27 @@ pub struct LlamaSnapshot {
 }
 
 #[derive(Debug, Clone)]
+pub struct VlmSnapshot {
+    pub binary: Option<String>,
+    pub model: String,
+    pub model_ready: bool,
+    pub mmproj: String,
+    pub mmproj_ready: bool,
+    pub log_path: String,
+    pub server: ServerStatus,
+    pub idle_minutes: u64,
+    pub actions: bool,
+    pub captions: bool,
+    pub caption_all: bool,
+    pub caption_count: i64,
+    pub image_count: i64,
+}
+
+#[derive(Debug, Clone)]
 pub struct SettingsSnapshot {
     pub db: DbSnapshot,
     pub llama: LlamaSnapshot,
+    pub vlm: VlmSnapshot,
     pub idle_minutes: u64,
 }
 
@@ -51,6 +69,7 @@ pub fn snapshot(
     paths: &Paths,
     server: ServerStatus,
     idle_minutes: u64,
+    vlm: VlmSnapshot,
 ) -> Result<SettingsSnapshot> {
     let stats = db.stats()?;
     let (image_files, image_bytes, missing_image_files) = image_store_stats(db, paths)?;
@@ -76,6 +95,7 @@ pub fn snapshot(
             log_path: paths.data_dir.join("llama-embed.log").display().to_string(),
             server,
         },
+        vlm,
         idle_minutes,
     })
 }

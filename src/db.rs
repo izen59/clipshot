@@ -40,6 +40,39 @@ CREATE TABLE IF NOT EXISTS vectors (
     vec     BLOB NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS captions (
+    item_id        INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    text           TEXT NOT NULL,
+    model          TEXT NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    created_at     INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
+    text,
+    content='captions',
+    content_rowid='item_id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS caption_vectors (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    vec     BLOB NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS captions_ai AFTER INSERT ON captions BEGIN
+    INSERT INTO captions_fts (rowid, text) VALUES (new.item_id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS captions_ad AFTER DELETE ON captions BEGIN
+    INSERT INTO captions_fts (captions_fts, rowid, text) VALUES ('delete', old.item_id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS captions_au AFTER UPDATE OF text ON captions BEGIN
+    INSERT INTO captions_fts (captions_fts, rowid, text) VALUES ('delete', old.item_id, old.text);
+    INSERT INTO captions_fts (rowid, text) VALUES (new.item_id, new.text);
+END;
+
 CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
     INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
 END;
@@ -84,6 +117,8 @@ pub struct DbStats {
     pub pinned: i64,
     pub vectors: i64,
     pub missing_vectors: i64,
+    pub captions: i64,
+    pub missing_captions: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -149,7 +184,7 @@ impl Db {
         if has_path == 0 {
             conn.execute("ALTER TABLE items ADD COLUMN path TEXT", [])?;
         }
-        conn.pragma_update(None, "user_version", 2)?;
+        conn.pragma_update(None, "user_version", 3)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -338,6 +373,7 @@ impl Db {
         let mut paths = Vec::new();
         {
             let mut select = tx.prepare("SELECT path FROM items WHERE id = ?1")?;
+            let mut delete_caption = tx.prepare("DELETE FROM captions WHERE item_id = ?1")?;
             let mut delete = tx.prepare("DELETE FROM items WHERE id = ?1")?;
             for id in ids {
                 if let Some(path) = select
@@ -347,6 +383,7 @@ impl Db {
                 {
                     paths.push(path);
                 }
+                delete_caption.execute(params![id])?;
                 delete.execute(params![id])?;
             }
         }
@@ -404,6 +441,14 @@ impl Db {
             params![expected],
             |row| row.get(0),
         )?;
+        let captions = conn.query_row("SELECT COUNT(*) FROM captions", [], |row| row.get(0))?;
+        let missing_captions = conn.query_row(
+            "SELECT COUNT(*) FROM items i
+             LEFT JOIN captions c ON c.item_id = i.id
+             WHERE i.kind = 'image' AND c.item_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
 
         Ok(DbStats {
             items,
@@ -412,6 +457,8 @@ impl Db {
             pinned,
             vectors,
             missing_vectors,
+            captions,
+            missing_captions,
         })
     }
 
@@ -438,7 +485,9 @@ impl Db {
         let expected = VECTOR_BYTES;
         let conn = self.connection()?;
         Ok(conn.query_row(
-            "SELECT COUNT(*) FROM vectors WHERE length(vec) != ?1",
+            "SELECT
+                (SELECT COUNT(*) FROM vectors WHERE length(vec) != ?1)
+              + (SELECT COUNT(*) FROM caption_vectors WHERE length(vec) != ?1)",
             params![expected],
             |row| row.get(0),
         )?)
@@ -453,6 +502,10 @@ impl Db {
     pub fn rebuild_fts(&self) -> Result<()> {
         let conn = self.connection()?;
         conn.execute("INSERT INTO items_fts(items_fts) VALUES('rebuild')", [])?;
+        conn.execute(
+            "INSERT INTO captions_fts(captions_fts) VALUES('rebuild')",
+            [],
+        )?;
         Ok(())
     }
 
@@ -483,10 +536,7 @@ impl Db {
     }
 
     pub fn set_vector(&self, id: i64, vector: &[f32]) -> Result<()> {
-        let bytes: Vec<u8> = vector
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
+        let bytes = encode_vector(vector);
         let conn = self.connection()?;
         conn.execute(
             "INSERT INTO vectors (item_id, vec) VALUES (?1, ?2)
@@ -494,6 +544,172 @@ impl Db {
             params![id, bytes],
         )?;
         Ok(())
+    }
+
+    pub fn set_caption(&self, id: i64, text: &str, model: &str, prompt_version: i64) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute(
+            "INSERT INTO captions (item_id, text, model, prompt_version, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(item_id) DO UPDATE SET
+                 text = excluded.text,
+                 model = excluded.model,
+                 prompt_version = excluded.prompt_version,
+                 created_at = excluded.created_at",
+            params![id, text, model, prompt_version, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_caption_vector(&self, id: i64, vector: &[f32]) -> Result<()> {
+        let bytes = encode_vector(vector);
+        let conn = self.connection()?;
+        conn.execute(
+            "INSERT INTO caption_vectors (item_id, vec) VALUES (?1, ?2)
+             ON CONFLICT(item_id) DO UPDATE SET vec = excluded.vec",
+            params![id, bytes],
+        )?;
+        Ok(())
+    }
+
+    pub fn caption_text(&self, id: i64) -> Result<Option<String>> {
+        let conn = self.connection()?;
+        Ok(conn
+            .query_row(
+                "SELECT text FROM captions WHERE item_id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Remove every generated caption and caption vector. OCR text and item
+    /// vectors are untouched.
+    pub fn clear_captions(&self) -> Result<usize> {
+        let conn = self.connection()?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM captions", [], |row| row.get(0))?;
+        conn.execute("DELETE FROM captions", [])?;
+        conn.execute("DELETE FROM caption_vectors", [])?;
+        Ok(count as usize)
+    }
+
+    /// Image rows that still need a caption for the current prompt version.
+    /// `sparse` only selects images whose OCR text is missing or very short,
+    /// which is where descriptions add the most search value.
+    pub fn images_missing_caption(
+        &self,
+        limit: u32,
+        sparse: bool,
+        prompt_version: i64,
+    ) -> Result<Vec<ReindexItem>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT i.id, i.kind, i.text, i.path
+             FROM items i
+             LEFT JOIN captions c ON c.item_id = i.id
+             WHERE i.kind = 'image'
+               AND (c.item_id IS NULL OR c.prompt_version != ?3)
+               AND (?2 = 0 OR i.text IS NULL OR length(trim(i.text)) < 80)
+             ORDER BY i.ts ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(
+            params![limit as i64, i64::from(sparse), prompt_version],
+            |row| {
+                Ok(ReindexItem {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    text: row.get(2)?,
+                    path: row.get(3)?,
+                })
+            },
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// FTS ranking over generated captions. Returns item ids best-first.
+    pub fn search_captions_filtered(
+        &self,
+        query: &str,
+        limit: u32,
+        kind: Option<&str>,
+        pinned_only: bool,
+    ) -> Result<Vec<i64>> {
+        let Some(query) = search::fts_query(query) else {
+            return Ok(Vec::new());
+        };
+
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT c.item_id
+             FROM captions_fts
+             JOIN captions c ON c.item_id = captions_fts.rowid
+             JOIN items i ON i.id = c.item_id
+             WHERE captions_fts MATCH ?1
+               AND (?2 IS NULL OR i.kind = ?2)
+               AND (?3 = 0 OR i.pinned = 1)
+             ORDER BY bm25(captions_fts), i.pinned DESC, i.ts DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![query, kind, i64::from(pinned_only), limit], |row| {
+            row.get(0)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn caption_vector_search_filtered(
+        &self,
+        query: &[f32],
+        limit: u32,
+        kind: Option<&str>,
+        pinned_only: bool,
+    ) -> Result<Vec<i64>> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT cv.item_id, cv.vec
+             FROM caption_vectors cv
+             JOIN items i ON i.id = cv.item_id
+             WHERE (?1 IS NULL OR i.kind = ?1)
+               AND (?2 = 0 OR i.pinned = 1)",
+        )?;
+        let rows = stmt.query_map(params![kind, i64::from(pinned_only)], |row| {
+            let id: i64 = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
+            Ok((id, bytes))
+        })?;
+
+        let mut scored = Vec::new();
+        for row in rows {
+            let (id, bytes) = row?;
+            if bytes.len() != query.len() * 4 {
+                continue;
+            }
+            let mut score = 0.0f32;
+            for (chunk, value) in bytes.chunks_exact(4).zip(query) {
+                let stored = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                score += stored * value;
+            }
+            scored.push((id, score));
+        }
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(limit as usize);
+        Ok(scored.into_iter().map(|(id, _)| id).collect())
+    }
+
+    pub fn bad_caption_vector_count(&self) -> Result<i64> {
+        let conn = self.connection()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM caption_vectors WHERE length(vec) != ?1",
+            params![VECTOR_BYTES],
+            |row| row.get(0),
+        )?)
     }
 
     /// Brute-force cosine ranking over stored vectors. Vectors are written
@@ -614,6 +830,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn encode_vector(vector: &[f32]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -694,6 +917,8 @@ mod tests {
         assert_eq!(stats.pinned, 1);
         assert_eq!(stats.vectors, 1);
         assert_eq!(stats.missing_vectors, 2);
+        assert_eq!(stats.captions, 0);
+        assert_eq!(stats.missing_captions, 1);
 
         assert_eq!(db.quick_check().unwrap(), vec!["ok".to_owned()]);
         assert_eq!(db.foreign_key_issue_count().unwrap(), 0);
@@ -1051,5 +1276,133 @@ mod tests {
         assert_eq!(item.thumb.as_deref(), Some(b"thumb2".as_slice()));
         assert_eq!(db.forget(id).unwrap().as_deref(), Some("/new.png"));
         assert!(db.items_by_ids(&[id]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn captions_are_additive_and_clearable() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image(
+                "caption-additive",
+                None,
+                Some("OCR text stays put"),
+                None,
+                None,
+            )
+            .unwrap();
+
+        db.set_caption(id, "line chart of GPU usage", "test-model", 1)
+            .unwrap();
+        assert_eq!(
+            db.caption_text(id).unwrap().as_deref(),
+            Some("line chart of GPU usage")
+        );
+        let item = &db.items_by_ids(&[id]).unwrap()[0];
+        assert_eq!(item.text.as_deref(), Some("OCR text stays put"));
+        assert_eq!(
+            db.search_captions_filtered("gpu", 50, None, false).unwrap(),
+            vec![id]
+        );
+        db.rebuild_fts().unwrap();
+        assert_eq!(
+            db.search_captions_filtered("gpu", 50, None, false).unwrap(),
+            vec![id]
+        );
+        let stats = db.stats().unwrap();
+        assert_eq!(stats.captions, 1);
+        assert_eq!(stats.missing_captions, 0);
+
+        assert_eq!(db.clear_captions().unwrap(), 1);
+        assert!(db
+            .search_captions_filtered("gpu", 50, None, false)
+            .unwrap()
+            .is_empty());
+        let item = &db.items_by_ids(&[id]).unwrap()[0];
+        assert_eq!(item.text.as_deref(), Some("OCR text stays put"));
+    }
+
+    #[test]
+    fn caption_fts_tracks_updates_and_forget() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image("caption-update", None, None, None, None)
+            .unwrap();
+
+        db.set_caption(id, "old dashboard term", "test-model", 1)
+            .unwrap();
+        db.set_caption(id, "new inventory term", "test-model", 1)
+            .unwrap();
+        assert!(db
+            .search_captions_filtered("dashboard", 50, None, false)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_captions_filtered("inventory", 50, None, false)
+                .unwrap(),
+            vec![id]
+        );
+
+        let vector = vec![0.5f32; crate::infer::EMBED_DIM];
+        db.set_caption_vector(id, &vector).unwrap();
+        assert_eq!(
+            db.caption_vector_search_filtered(&vector, 10, None, false)
+                .unwrap(),
+            vec![id]
+        );
+
+        db.forget(id).unwrap();
+        assert!(db
+            .search_captions_filtered("inventory", 50, None, false)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .caption_vector_search_filtered(&vector, 10, None, false)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn sparse_caption_selection_skips_ocr_rich_images() {
+        let db = Db::open_in_memory().unwrap();
+        let (short, _) = db
+            .insert_image("caption-short", None, Some("Tiny"), None, None)
+            .unwrap();
+        let long_text =
+            "A long screenshot with plenty of OCR text that already makes it searchable and easy to find by keyword.";
+        let (long, _) = db
+            .insert_image("caption-long", None, Some(long_text), None, None)
+            .unwrap();
+
+        let sparse = db.images_missing_caption(10, true, 1).unwrap();
+        let ids: Vec<i64> = sparse.into_iter().map(|item| item.id).collect();
+        assert_eq!(ids, vec![short]);
+
+        let all = db.images_missing_caption(10, false, 1).unwrap();
+        let ids: Vec<i64> = all.into_iter().map(|item| item.id).collect();
+        assert!(ids.contains(&short));
+        assert!(ids.contains(&long));
+    }
+
+    #[test]
+    fn caption_vectors_are_searched_and_validated() {
+        let db = Db::open_in_memory().unwrap();
+        let (id, _) = db
+            .insert_image("caption-vector", None, None, None, None)
+            .unwrap();
+        db.set_caption(id, "a chart of temperatures", "test-model", 1)
+            .unwrap();
+
+        let vector = vec![0.25f32; crate::infer::EMBED_DIM];
+        db.set_caption_vector(id, &vector).unwrap();
+        assert_eq!(
+            db.caption_vector_search_filtered(&vector, 10, None, false)
+                .unwrap(),
+            vec![id]
+        );
+        assert_eq!(db.bad_caption_vector_count().unwrap(), 0);
+
+        db.set_caption_vector(id, &[1.0, 0.0]).unwrap();
+        assert_eq!(db.bad_caption_vector_count().unwrap(), 1);
+        assert_eq!(db.bad_vector_count().unwrap(), 1);
     }
 }

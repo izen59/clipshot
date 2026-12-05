@@ -15,6 +15,7 @@ use clipshot::db::{Db, ReindexItem};
 use clipshot::dbus::{self, AppHandle};
 use clipshot::infer::Infer;
 use clipshot::paths::Paths;
+use clipshot::vlm::{Vlm, CAPTION_MODEL, CAPTION_PROMPT_VERSION};
 use clipshot::{infer, ocr};
 
 fn main() -> Result<()> {
@@ -78,7 +79,9 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     let db = Arc::new(Db::open(&paths.db_path)?);
     let paths = Arc::new(paths);
     let infer = Arc::new(Infer::new((*paths).clone()));
+    let vlm = Arc::new(Vlm::new((*paths).clone()));
     infer.set_idle_minutes(idle_minutes);
+    vlm.set_idle_minutes(config.vlm_idle_minutes);
 
     let (tx, rx) = mpsc::unbounded_channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -91,9 +94,17 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
         paths,
         filter,
         infer.clone(),
+        vlm.clone(),
         runtime.handle().clone(),
     );
+    handle.configure_vlm(
+        config.vlm_actions,
+        config.vlm_captions,
+        config.vlm_caption_all,
+        config.vlm_idle_minutes,
+    );
     handle.start_idle_monitor();
+    handle.start_caption_worker();
 
     let connection = runtime.block_on(dbus::serve(handle.clone()))?;
     runtime.spawn(async move {
@@ -121,10 +132,11 @@ fn run(paths: Paths, start_hidden: bool) -> Result<()> {
     // not be handled by GApplication (it rejects unknown options like --hidden).
     app.run_with_args(&["clipshot"]);
 
-    // GApplication returned: stop the embedding child while the runtime is
+    // GApplication returned: stop the model children while the runtime is
     // still alive so a graceful Quit does not leave llama-server running.
     runtime.block_on(async {
         infer.stop().await;
+        vlm.stop().await;
     });
     Ok(())
 }
@@ -178,7 +190,7 @@ impl Args {
 
 fn print_help() {
     println!(
-        "clipshot {}\n\nUsage: clipshot [OPTIONS]\n\nOptions:\n  --hidden      Start resident without presenting the window\n  --show        Show the history window, starting the app if needed\n  --doctor      Print detected versions, models and runtime status\n  --backfill    Embed missing text/image vectors for existing rows\n  --version     Print version\n  --help        Show this help",
+        "clipshot {}\n\nUsage: clipshot [OPTIONS]\n\nOptions:\n  --hidden      Start resident without presenting the window\n  --show        Show the history window, starting the app if needed\n  --doctor      Print detected versions, models and runtime status\n  --backfill    Embed missing vectors and, when enabled, generate missing image descriptions\n  --version     Print version\n  --help        Show this help",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -191,9 +203,12 @@ fn backfill(paths: Paths) -> Result<()> {
             "backfill needs llama-server and the embedding model; run scripts/fetch-llama.sh and ./scripts/fetch-models.sh"
         );
     }
+    let config = clipshot::secrets::load_config(&paths.config_path)?;
 
     let db = Db::open(&paths.db_path)?;
-    let infer = Infer::new(paths);
+    let infer = Infer::new(paths.clone());
+    let vlm = Vlm::new(paths.clone());
+    vlm.set_idle_minutes(config.vlm_idle_minutes);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -232,16 +247,85 @@ fn backfill(paths: Paths) -> Result<()> {
                 }
             }
 
-            println!("backfill complete: {total} item(s), {failed} failed");
+            println!("embedding backfill complete: {total} item(s), {failed} failed");
+
+            if config.vlm_captions {
+                if !clipshot::vlm::status(&paths).ready {
+                    eprintln!(
+                        "clipshot: skipping image descriptions; run ./scripts/fetch-models.sh --vlm"
+                    );
+                } else {
+                    let mut attempted = HashSet::new();
+                    let mut captioned = 0usize;
+                    let mut caption_failed = 0usize;
+                    loop {
+                        let pending = db.images_missing_caption(
+                            32,
+                            !config.vlm_caption_all,
+                            CAPTION_PROMPT_VERSION,
+                        )?;
+                        let next: Vec<ReindexItem> = pending
+                            .into_iter()
+                            .filter(|item| attempted.insert(item.id))
+                            .collect();
+                        if next.is_empty() {
+                            break;
+                        }
+                        for item in next {
+                            match caption_backfill_item(&vlm, &infer, &db, &item).await {
+                                Ok(()) => {
+                                    captioned += 1;
+                                    if captioned % 10 == 0 {
+                                        println!("described {captioned} image(s)…");
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!(
+                                        "clipshot: description for item {} failed: {error}",
+                                        item.id
+                                    );
+                                    caption_failed += 1;
+                                }
+                            }
+                        }
+                    }
+                    println!(
+                        "description backfill complete: {captioned} image(s), {caption_failed} failed"
+                    );
+                }
+            }
+
             Ok(())
         }
         .await;
 
-        // Stop the child before the runtime is dropped; otherwise the process
-        // can outlive this one and keep the model loaded.
+        // Stop the children before the runtime is dropped; otherwise a process
+        // can outlive this one and keep a model loaded.
         infer.stop().await;
+        vlm.stop().await;
         result
     })
+}
+
+async fn caption_backfill_item(
+    vlm: &Vlm,
+    infer: &Infer,
+    db: &Db,
+    item: &ReindexItem,
+) -> Result<()> {
+    let path = item.path.as_deref().context("image has no stored file")?;
+    let bytes = std::fs::read(path)?;
+    let caption = vlm.caption(&bytes, image_mime(path)).await?;
+    db.set_caption(item.id, &caption, CAPTION_MODEL, CAPTION_PROMPT_VERSION)?;
+    if let Ok(vector) = infer.embed_document(&caption).await {
+        if let Err(error) = db.set_caption_vector(item.id, &vector) {
+            eprintln!(
+                "clipshot: storing caption vector for item {} failed: {error}",
+                item.id
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn embed_backfill_item(infer: &Infer, item: &ReindexItem) -> Result<Vec<f32>> {
@@ -365,6 +449,18 @@ fn doctor(paths: &Paths) -> Result<()> {
         llama.embedder.display(),
         if llama.image_ready {
             llama.mmproj.display().to_string()
+        } else {
+            "missing".into()
+        }
+    );
+
+    let vlm = clipshot::vlm::status(paths);
+    println!(
+        "vlm: {} (model: {}, projector: {})",
+        yes_no(vlm.ready),
+        vlm.model.display(),
+        if vlm.mmproj.is_file() {
+            vlm.mmproj.display().to_string()
         } else {
             "missing".into()
         }

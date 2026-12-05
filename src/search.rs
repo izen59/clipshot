@@ -23,13 +23,19 @@ pub fn fts_query(raw: &str) -> Option<String> {
 
 /// Reciprocal rank fusion. Inputs are item ids ordered best-first.
 pub fn rrf(fts: &[i64], vectors: &[i64], k: f64) -> Vec<(i64, f64)> {
+    rrf_weighted(&[(fts, 1.0), (vectors, 1.0)], k)
+}
+
+/// Weighted reciprocal rank fusion. Each list contributes
+/// `weight / (k + rank)`, so a supplementary caption list can add signal
+/// without outvoting OCR or the image vector.
+pub fn rrf_weighted(lists: &[(&[i64], f64)], k: f64) -> Vec<(i64, f64)> {
     let mut scores: HashMap<i64, f64> = HashMap::new();
 
-    for (rank, id) in fts.iter().enumerate() {
-        *scores.entry(*id).or_default() += 1.0 / (k + (rank + 1) as f64);
-    }
-    for (rank, id) in vectors.iter().enumerate() {
-        *scores.entry(*id).or_default() += 1.0 / (k + (rank + 1) as f64);
+    for (ids, weight) in lists {
+        for (rank, id) in ids.iter().enumerate() {
+            *scores.entry(*id).or_default() += weight / (k + (rank + 1) as f64);
+        }
     }
 
     let mut fused: Vec<(i64, f64)> = scores.into_iter().collect();
@@ -44,8 +50,9 @@ pub async fn hybrid(
     infer: &Infer,
     query: &str,
     limit: u32,
+    include_captions: bool,
 ) -> anyhow::Result<Vec<(Item, f64)>> {
-    hybrid_filtered(db, infer, query, limit, None, false).await
+    hybrid_filtered(db, infer, query, limit, None, false, include_captions).await
 }
 
 /// Hybrid search with the same kind/pinned predicate used by the list.
@@ -56,6 +63,7 @@ pub async fn hybrid_filtered(
     limit: u32,
     kind: Option<&str>,
     pinned_only: bool,
+    include_captions: bool,
 ) -> anyhow::Result<Vec<(Item, f64)>> {
     if query.trim().is_empty() {
         return Ok(db
@@ -68,20 +76,54 @@ pub async fn hybrid_filtered(
     let fts_items = db.search_fts_filtered(query, 50, kind, pinned_only)?;
     let fts_ids: Vec<i64> = fts_items.iter().map(|item| item.id).collect();
 
-    let vector_ids: Vec<i64> = match infer.embed_query(query).await {
-        Ok(vector) => db
-            .vector_search_filtered(&vector, 50, kind, pinned_only)?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect(),
+    let query_vector = match infer.embed_query(query).await {
+        Ok(vector) => Some(vector),
         Err(error) => {
             // Semantic search must never take down keyword search.
             eprintln!("clipshot: semantic search unavailable: {error}");
-            Vec::new()
+            None
         }
     };
 
-    let fused = rrf(&fts_ids, &vector_ids, 60.0);
+    let vector_ids: Vec<i64> = match &query_vector {
+        Some(vector) => db
+            .vector_search_filtered(vector, 50, kind, pinned_only)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+        None => Vec::new(),
+    };
+
+    let (caption_fts_ids, caption_vector_ids) = if include_captions {
+        let fts = db
+            .search_captions_filtered(query, 50, kind, pinned_only)
+            .unwrap_or_else(|error| {
+                eprintln!("clipshot: caption keyword search failed: {error}");
+                Vec::new()
+            });
+        let vectors = match &query_vector {
+            Some(vector) => db
+                .caption_vector_search_filtered(vector, 50, kind, pinned_only)
+                .unwrap_or_else(|error| {
+                    eprintln!("clipshot: caption vector search failed: {error}");
+                    Vec::new()
+                }),
+            None => Vec::new(),
+        };
+        (fts, vectors)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let fused = rrf_weighted(
+        &[
+            (&fts_ids, 1.0),
+            (&vector_ids, 1.0),
+            (&caption_fts_ids, 0.5),
+            (&caption_vector_ids, 0.5),
+        ],
+        60.0,
+    );
     let scores: HashMap<i64, f64> = fused.iter().copied().collect();
     let ids: Vec<i64> = fused
         .into_iter()
@@ -122,5 +164,17 @@ mod tests {
         assert_eq!(ids[1], 2);
         assert!(ids.contains(&1));
         assert!(ids.contains(&4));
+    }
+
+    #[test]
+    fn weighted_lists_can_be_supplementary() {
+        let main = [1, 2];
+        let captions = [2, 3];
+        let fused = rrf_weighted(&[(&main, 1.0), (&captions, 0.5)], 60.0);
+        // Item 2 appears in both lists and should win despite the lower weight.
+        assert_eq!(fused[0].0, 2);
+        let ids: Vec<i64> = fused.iter().map(|(id, _)| *id).collect();
+        assert!(ids.contains(&1));
+        assert!(ids.contains(&3));
     }
 }

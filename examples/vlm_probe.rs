@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
             "-h" | "--help" => {
                 println!(
                     "usage: vlm_probe [--dir DIR] [--actions a,b,c] [IMAGE...]\n\n\
-                     actions: markdown, code, latex, csv, json, translate, describe, read"
+                     actions: markdown, code, latex, json, describe, read"
                 );
                 return Ok(());
             }
@@ -221,13 +221,9 @@ fn actions_for(path: &Path) -> Vec<ImageAction> {
 
     if name.contains("table") {
         add(&mut actions, ImageAction::Markdown);
-        add(&mut actions, ImageAction::Csv);
     }
     if name.contains("code") {
         add(&mut actions, ImageAction::Code);
-    }
-    if name.contains("chart") {
-        add(&mut actions, ImageAction::Csv);
     }
     if name.contains("equation") || name.contains("math") {
         add(&mut actions, ImageAction::Latex);
@@ -250,9 +246,7 @@ fn actions_for(path: &Path) -> Vec<ImageAction> {
     }
     if name.contains("handwriting") || name.contains("note") {
         add(&mut actions, ImageAction::ReadText);
-    }
-    if name.contains("translate") || name.contains("french") || name.contains("german") {
-        add(&mut actions, ImageAction::Translate);
+        add(&mut actions, ImageAction::Markdown);
     }
 
     if actions.is_empty() {
@@ -274,9 +268,7 @@ fn parse_action(value: &str) -> Option<ImageAction> {
         "markdown" | "md" => Some(ImageAction::Markdown),
         "code" => Some(ImageAction::Code),
         "latex" | "math" => Some(ImageAction::Latex),
-        "csv" => Some(ImageAction::Csv),
         "json" => Some(ImageAction::Json),
-        "translate" | "translation" => Some(ImageAction::Translate),
         "describe" | "description" | "alt" => Some(ImageAction::Describe),
         "read" | "text" | "ocr" => Some(ImageAction::ReadText),
         _ => None,

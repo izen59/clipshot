@@ -10,8 +10,18 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use clipshot::db::{Db, Item};
 use clipshot::dbus::{AppHandle, EmbeddingState, SettingsEvent, UiCommand};
 use clipshot::settings::{HealthReport, HotkeyBinding, SettingsSnapshot};
+use clipshot::vlm::ImageAction;
 
 const LIMIT: u32 = 100;
+
+const VLM_ACTIONS: [(&str, &str, ImageAction); 6] = [
+    ("vlm-markdown", "Copy as Markdown", ImageAction::Markdown),
+    ("vlm-code", "Copy as code", ImageAction::Code),
+    ("vlm-latex", "Copy as LaTeX", ImageAction::Latex),
+    ("vlm-json", "Copy as JSON", ImageAction::Json),
+    ("vlm-read", "Read text again", ImageAction::ReadText),
+    ("vlm-describe", "Describe image", ImageAction::Describe),
+];
 
 const HOTKEY_ACTIONS: [(&str, &str); 5] = [
     ("history-hotkey", "Clipboard manager"),
@@ -147,6 +157,9 @@ row:selected .clipshot-row-menu {
 .clipshot-preview-text {
   font-size: 1.05em;
 }
+.clipshot-preview-mono {
+  font-family: monospace;
+}
 
 .clipshot-status image {
   -gtk-icon-size: 48px;
@@ -222,6 +235,9 @@ struct Ui {
     settings_idle_loading: Cell<bool>,
     hotkeys: RefCell<Vec<HotkeyBinding>>,
     hotkey_recording: RefCell<Option<String>>,
+    vlm_busy: Cell<bool>,
+    vlm_loading: Cell<bool>,
+    preview_generation: Cell<u64>,
     db: Arc<Db>,
     handle: AppHandle,
 }
@@ -252,6 +268,17 @@ struct SettingsWidgets {
     llama_idle: adw::SpinRow,
     llama_restart_button: gtk::Button,
     llama_stop_button: gtk::Button,
+    vlm_model: adw::ActionRow,
+    vlm_server: adw::ActionRow,
+    vlm_actions: adw::SwitchRow,
+    vlm_captions: adw::SwitchRow,
+    vlm_caption_all: adw::SwitchRow,
+    vlm_metadata: adw::ActionRow,
+    vlm_idle: adw::SpinRow,
+    vlm_restart_button: gtk::Button,
+    vlm_stop_button: gtk::Button,
+    vlm_generate_button: gtk::Button,
+    vlm_clear_button: gtk::Button,
 }
 
 #[derive(Clone)]
@@ -487,6 +514,9 @@ pub fn build(
         settings_idle_loading: Cell::new(false),
         hotkeys: RefCell::new(Vec::new()),
         hotkey_recording: RefCell::new(None),
+        vlm_busy: Cell::new(false),
+        vlm_loading: Cell::new(false),
+        preview_generation: Cell::new(0),
         db,
         handle,
     });
@@ -562,6 +592,21 @@ pub fn build(
                     }
                     ui_for_commands.sync_activity_indicator();
                 }
+                UiCommand::VlmResult { id, action, text } => {
+                    ui_for_commands.vlm_busy.set(false);
+                    if let Some(item) = ui_for_commands.item_by_id(id) {
+                        ui_for_commands.show_vlm_result(&item, action, &text);
+                    }
+                }
+                UiCommand::VlmFailed {
+                    id: _,
+                    action,
+                    message,
+                } => {
+                    ui_for_commands.vlm_busy.set(false);
+                    ui_for_commands.show_toast(format!("{} failed: {message}", action.label()));
+                }
+                UiCommand::CaptionIndexed { id: _ } => {}
                 UiCommand::Settings(event) => ui_for_commands.handle_settings_event(event),
                 UiCommand::Quit => {
                     app_for_commands.quit();
@@ -1146,7 +1191,6 @@ impl Ui {
         let button = menu_button.clone();
         let weak_row = row.downgrade();
         let weak_ui = Rc::downgrade(self);
-        let menu_item = item.clone();
         gesture.connect_pressed(move |_, _, _, _| {
             let (Some(row), Some(ui)) = (weak_row.upgrade(), weak_ui.upgrade()) else {
                 return;
@@ -1154,7 +1198,6 @@ impl Ui {
             if !row.is_selected() {
                 ui.select_only_row(&row);
             }
-            ui.set_row_menu(&button, &menu_item);
             button.popup();
         });
         row.add_controller(gesture);
@@ -1296,6 +1339,17 @@ impl Ui {
         }
         actions.add_action(&forget_selected);
 
+        for (name, _, action) in VLM_ACTIONS {
+            let simple = gtk::gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            simple.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.start_vlm_action(id, action);
+                }
+            });
+            actions.add_action(&simple);
+        }
+
         row.insert_action_group("item", Some(&actions));
 
         let menu = gtk::gio::Menu::new();
@@ -1312,14 +1366,14 @@ impl Ui {
         let weak_row = row.downgrade();
         let weak_ui = Rc::downgrade(self);
         let menu_item = item.clone();
-        button.connect_activate(move |button| {
+        popover.connect_show(move |popover| {
             let (Some(row), Some(ui)) = (weak_row.upgrade(), weak_ui.upgrade()) else {
                 return;
             };
             if !row.is_selected() {
                 ui.select_only_row(&row);
             }
-            ui.set_row_menu(button, &menu_item);
+            popover.set_menu_model(Some(&ui.build_row_menu(&menu_item)));
         });
 
         button
@@ -1327,16 +1381,6 @@ impl Ui {
 
     /// Rebuild the row menu just before it opens, so a multi-selection offers
     /// batch actions and a single selection keeps the item-specific ones.
-    fn set_row_menu(&self, button: &gtk::MenuButton, item: &Item) {
-        let Some(popover) = button.popover() else {
-            return;
-        };
-        let Ok(popover) = popover.downcast::<gtk::PopoverMenu>() else {
-            return;
-        };
-        popover.set_menu_model(Some(&self.build_row_menu(item)));
-    }
-
     fn build_row_menu(&self, item: &Item) -> gtk::gio::Menu {
         let selected = self.selected_items();
         let menu = gtk::gio::Menu::new();
@@ -1384,6 +1428,9 @@ impl Ui {
         let item_actions = gtk::gio::Menu::new();
         if item.kind == "image" {
             item_actions.append(Some("Open Preview"), Some("item.preview"));
+            if let Some(vlm) = self.vlm_menu() {
+                item_actions.append_submenu(Some("Extract with VLM"), &vlm);
+            }
         } else {
             item_actions.append(Some("Paste"), Some("item.paste"));
             item_actions.append(Some("Copy"), Some("item.copy"));
@@ -1400,6 +1447,17 @@ impl Ui {
         menu.append_section(None, &item_actions);
         menu.append_section(None, &manage);
         menu
+    }
+
+    fn vlm_menu(&self) -> Option<gtk::gio::Menu> {
+        if !self.handle.vlm_actions_enabled() {
+            return None;
+        }
+        let menu = gtk::gio::Menu::new();
+        for (name, label, _) in VLM_ACTIONS {
+            menu.append(Some(label), Some(&format!("item.{name}")));
+        }
+        Some(menu)
     }
 
     fn item_by_id(&self, id: i64) -> Option<Item> {
@@ -1821,6 +1879,67 @@ impl Ui {
         llama_group.add(&llama_idle);
         preferences.add(&llama_group);
 
+        let vlm_group = adw::PreferencesGroup::builder()
+            .title("Image understanding")
+            .description(
+                "Optional VisionPsy2 model. Actions open a preview before copying; descriptions are hidden search metadata.",
+            )
+            .build();
+        let vlm_model = settings_row("VLM model", "Checking…");
+        let vlm_server = settings_row("VLM server", "Stopped");
+        let vlm_restart_button = gtk::Button::with_label("Start");
+        vlm_restart_button.add_css_class("flat");
+        let vlm_stop_button = gtk::Button::with_label("Stop");
+        vlm_stop_button.add_css_class("flat");
+        vlm_stop_button.set_sensitive(false);
+        let vlm_server_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        vlm_server_actions.append(&vlm_restart_button);
+        vlm_server_actions.append(&vlm_stop_button);
+        vlm_server.add_suffix(&vlm_server_actions);
+
+        let vlm_actions = adw::SwitchRow::builder()
+            .title("Image actions")
+            .subtitle("Offer extract and copy actions on image rows")
+            .build();
+        let vlm_captions = adw::SwitchRow::builder()
+            .title("Search descriptions")
+            .subtitle("Generate a hidden phrase so images match natural-language search")
+            .build();
+        let vlm_caption_all = adw::SwitchRow::builder()
+            .title("Describe every image")
+            .subtitle("Off: only images with little or no OCR text")
+            .build();
+        let vlm_metadata = settings_row("Descriptions", "Loading…");
+        let vlm_generate_button = gtk::Button::with_label("Generate");
+        vlm_generate_button.add_css_class("flat");
+        let vlm_clear_button = gtk::Button::with_label("Clear");
+        vlm_clear_button.add_css_class("destructive-action");
+        let vlm_metadata_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        vlm_metadata_actions.append(&vlm_generate_button);
+        vlm_metadata_actions.append(&vlm_clear_button);
+        vlm_metadata.add_suffix(&vlm_metadata_actions);
+
+        let vlm_idle_adjustment = gtk::Adjustment::new(3.0, 0.0, 1440.0, 1.0, 10.0, 0.0);
+        let vlm_idle = adw::SpinRow::builder()
+            .title("Sleep after")
+            .subtitle("Minutes without VLM requests · 0 disables")
+            .adjustment(&vlm_idle_adjustment)
+            .climb_rate(1.0)
+            .digits(0)
+            .build();
+        vlm_idle.set_tooltip_text(Some(
+            "The VLM server stops after this quiet period and starts again on demand.",
+        ));
+
+        vlm_group.add(&vlm_model);
+        vlm_group.add(&vlm_server);
+        vlm_group.add(&vlm_actions);
+        vlm_group.add(&vlm_captions);
+        vlm_group.add(&vlm_caption_all);
+        vlm_group.add(&vlm_metadata);
+        vlm_group.add(&vlm_idle);
+        preferences.add(&vlm_group);
+
         let toast = adw::ToastOverlay::new();
         toast.set_child(Some(&preferences));
 
@@ -1971,6 +2090,151 @@ impl Ui {
             });
         }
 
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            vlm_actions.connect_active_notify(move |row| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.vlm_loading.get() {
+                    return;
+                }
+                if let Err(error) = ui.handle.set_vlm_actions(row.is_active()) {
+                    ui.vlm_loading.set(true);
+                    row.set_active(!row.is_active());
+                    ui.vlm_loading.set(false);
+                    let toast =
+                        adw::Toast::new(&format!("Could not save image action setting: {error}"));
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            let caption_all = vlm_caption_all.clone();
+            vlm_captions.connect_active_notify(move |row| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.vlm_loading.get() {
+                    return;
+                }
+                let active = row.is_active();
+                if let Err(error) = ui.handle.set_vlm_captions(active) {
+                    ui.vlm_loading.set(true);
+                    row.set_active(!active);
+                    ui.vlm_loading.set(false);
+                    let toast =
+                        adw::Toast::new(&format!("Could not save description setting: {error}"));
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                    return;
+                }
+                caption_all.set_sensitive(active);
+                ui.handle.settings_snapshot();
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            vlm_caption_all.connect_active_notify(move |row| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.vlm_loading.get() {
+                    return;
+                }
+                if let Err(error) = ui.handle.set_vlm_caption_all(row.is_active()) {
+                    ui.vlm_loading.set(true);
+                    row.set_active(!row.is_active());
+                    ui.vlm_loading.set(false);
+                    let toast =
+                        adw::Toast::new(&format!("Could not save description scope: {error}"));
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            vlm_idle.connect_value_notify(move |row| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.vlm_loading.get() {
+                    return;
+                }
+                let minutes = row.value().round().max(0.0) as u64;
+                if let Err(error) = ui.handle.set_vlm_idle_minutes(minutes) {
+                    ui.vlm_loading.set(true);
+                    row.set_value(ui.handle.vlm_idle_minutes() as f64);
+                    ui.vlm_loading.set(false);
+                    let toast =
+                        adw::Toast::new(&format!("Could not save VLM idle timeout: {error}"));
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = vlm_server.clone();
+            let stop = vlm_stop_button.clone();
+            let restart = vlm_restart_button.clone();
+            vlm_restart_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Starting VLM server…");
+                    restart.set_sensitive(false);
+                    stop.set_sensitive(false);
+                    ui.handle.restart_vlm_server();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = vlm_server.clone();
+            let stop = vlm_stop_button.clone();
+            let restart = vlm_restart_button.clone();
+            vlm_stop_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Stopping VLM server…");
+                    restart.set_sensitive(false);
+                    stop.set_sensitive(false);
+                    ui.handle.stop_vlm_server();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = vlm_metadata.clone();
+            let generate = vlm_generate_button.clone();
+            let clear = vlm_clear_button.clone();
+            vlm_generate_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Generating descriptions…");
+                    generate.set_sensitive(false);
+                    clear.set_sensitive(false);
+                    ui.handle.generate_captions();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = vlm_metadata.clone();
+            let clear = vlm_clear_button.clone();
+            vlm_clear_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Clearing descriptions…");
+                    clear.set_sensitive(false);
+                    ui.handle.clear_captions();
+                }
+            });
+        }
+
         let widgets = SettingsWidgets {
             toast,
             db_summary,
@@ -1989,6 +2253,17 @@ impl Ui {
             llama_idle,
             llama_restart_button,
             llama_stop_button,
+            vlm_model,
+            vlm_server,
+            vlm_actions,
+            vlm_captions,
+            vlm_caption_all,
+            vlm_metadata,
+            vlm_idle,
+            vlm_restart_button,
+            vlm_stop_button,
+            vlm_generate_button,
+            vlm_clear_button,
         };
 
         (page, widgets)
@@ -2046,11 +2321,61 @@ impl Ui {
                 self.settings_toast(&widgets, &text, failed > 0 || error.is_some());
                 self.refresh(false);
             }
+            SettingsEvent::CaptionProgress {
+                done,
+                total,
+                failed,
+            } => {
+                let suffix = if failed > 0 {
+                    format!(" · {failed} failed")
+                } else {
+                    String::new()
+                };
+                widgets
+                    .vlm_metadata
+                    .set_subtitle(&format!("Generating {done} of {total}…{suffix}"));
+                widgets.vlm_generate_button.set_sensitive(false);
+                widgets.vlm_clear_button.set_sensitive(false);
+            }
+            SettingsEvent::CaptionFinished {
+                added,
+                failed,
+                total,
+                error,
+            } => {
+                widgets.vlm_generate_button.set_sensitive(true);
+                widgets.vlm_clear_button.set_sensitive(true);
+                let text = if let Some(ref error) = error {
+                    format!("Description generation failed: {error}")
+                } else if total == 0 {
+                    "No images need descriptions".to_owned()
+                } else if failed > 0 {
+                    format!("Described {added} of {total} · {failed} failed")
+                } else {
+                    format!("Described {added} of {total}")
+                };
+                widgets.vlm_metadata.set_subtitle(&text);
+                self.settings_toast(&widgets, &text, failed > 0 || error.is_some());
+                self.refresh(false);
+            }
             SettingsEvent::Message { text, error } => {
                 if self.reindex_active.get() && text.contains("Reindex") {
                     self.reindex_active.set(false);
                     widgets.db_reindex_button.set_sensitive(true);
                     widgets.db_embeddings.set_subtitle(&text);
+                }
+                if text.starts_with("Cleared ") || text.starts_with("Could not clear ") {
+                    widgets.vlm_metadata.set_subtitle(&text);
+                    widgets.vlm_generate_button.set_sensitive(true);
+                    widgets.vlm_clear_button.set_sensitive(true);
+                }
+                if text.starts_with("Caption generation")
+                    || text.starts_with("Captions need")
+                    || text.starts_with("Wait for caption")
+                {
+                    widgets.vlm_metadata.set_subtitle(&text);
+                    widgets.vlm_generate_button.set_sensitive(true);
+                    widgets.vlm_clear_button.set_sensitive(true);
                 }
                 if text.starts_with("Database check failed") {
                     widgets.db_integrity.set_subtitle("Check failed");
@@ -2279,6 +2604,87 @@ impl Ui {
                 self.settings_idle_loading.set(false);
             }
         }
+
+        let vlm = &snapshot.vlm;
+        widgets.vlm_model.set_subtitle(&format!(
+            "{} · {}",
+            file_label(&vlm.model),
+            if vlm.model_ready {
+                "ready"
+            } else {
+                "missing — run ./scripts/fetch-models.sh --vlm"
+            }
+        ));
+        widgets.vlm_model.set_tooltip_text(Some(&format!(
+            "{}\nProjector: {}\nLog: {}",
+            vlm.model, vlm.mmproj, vlm.log_path
+        )));
+
+        let vlm_server_text = if vlm.binary.is_none() {
+            "llama-server is not installed".to_owned()
+        } else if vlm.server.running {
+            let health = match vlm.server.healthy {
+                Some(true) => "healthy",
+                Some(false) => "unhealthy",
+                None => "checking health",
+            };
+            format!(
+                "Running on 127.0.0.1:{} · {} · {}",
+                vlm.server.port.unwrap_or(0),
+                if vlm.server.gpu { "GPU" } else { "CPU" },
+                health
+            )
+        } else if !vlm.model_ready || !vlm.mmproj_ready {
+            "Stopped · VLM model or projector missing".to_owned()
+        } else {
+            "Stopped · starts on the next action or description".to_owned()
+        };
+        widgets.vlm_server.set_subtitle(&vlm_server_text);
+        widgets
+            .vlm_server
+            .set_tooltip_text(Some(&format!("Log: {}", vlm.log_path)));
+
+        let vlm_can_start = vlm.binary.is_some() && vlm.model_ready && vlm.mmproj_ready;
+        widgets.vlm_restart_button.set_sensitive(vlm_can_start);
+        widgets.vlm_restart_button.set_label(if vlm.server.running {
+            "Restart"
+        } else {
+            "Start"
+        });
+        widgets.vlm_stop_button.set_sensitive(vlm.server.running);
+
+        self.vlm_loading.set(true);
+        if widgets.vlm_actions.is_active() != vlm.actions {
+            widgets.vlm_actions.set_active(vlm.actions);
+        }
+        if widgets.vlm_captions.is_active() != vlm.captions {
+            widgets.vlm_captions.set_active(vlm.captions);
+        }
+        if widgets.vlm_caption_all.is_active() != vlm.caption_all {
+            widgets.vlm_caption_all.set_active(vlm.caption_all);
+        }
+        self.vlm_loading.set(false);
+        widgets.vlm_caption_all.set_sensitive(vlm.captions);
+
+        widgets.vlm_metadata.set_subtitle(&format!(
+            "{} of {} images described",
+            vlm.caption_count, vlm.image_count
+        ));
+        widgets
+            .vlm_generate_button
+            .set_sensitive(vlm.model_ready && vlm.mmproj_ready && vlm.captions);
+        widgets
+            .vlm_clear_button
+            .set_sensitive(vlm.caption_count > 0);
+
+        if !self.vlm_loading.get() && !widgets.vlm_idle.has_focus() {
+            let current = widgets.vlm_idle.value().round() as u64;
+            if current != vlm.idle_minutes {
+                self.vlm_loading.set(true);
+                widgets.vlm_idle.set_value(vlm.idle_minutes as f64);
+                self.vlm_loading.set(false);
+            }
+        }
     }
 
     fn apply_settings_health(&self, widgets: &SettingsWidgets, report: &HealthReport) {
@@ -2299,6 +2705,44 @@ impl Ui {
         let toast = adw::Toast::new(text);
         toast.set_timeout(if error { 4 } else { 2 });
         widgets.toast.add_toast(toast);
+    }
+
+    fn vlm_menu_button(self: &Rc<Self>, item: &Item) -> gtk::MenuButton {
+        let actions = gtk::gio::SimpleActionGroup::new();
+        let id = item.id;
+        for (name, _, action) in VLM_ACTIONS {
+            let simple = gtk::gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            simple.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.start_vlm_action(id, action);
+                }
+            });
+            actions.add_action(&simple);
+        }
+
+        let menu = gtk::gio::Menu::new();
+        for (name, label, _) in VLM_ACTIONS {
+            menu.append(Some(label), Some(&format!("preview.{name}")));
+        }
+
+        let button = gtk::MenuButton::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text("Extract with VLM")
+            .build();
+        button.insert_action_group("preview", Some(&actions));
+        button.set_menu_model(Some(&menu));
+        button.add_css_class("flat");
+        button
+    }
+
+    fn start_vlm_action(self: &Rc<Self>, id: i64, action: ImageAction) {
+        if self.vlm_busy.replace(true) {
+            self.show_toast("An image action is already running");
+            return;
+        }
+        self.show_toast(format!("Extracting {}…", action.label()));
+        self.handle.run_vlm_action(id, action);
     }
 
     fn show_text_preview(self: &Rc<Self>, item: &Item) {
@@ -2361,6 +2805,72 @@ impl Ui {
         self.present_preview(page);
     }
 
+    fn show_vlm_result(self: &Rc<Self>, item: &Item, action: ImageAction, text: &str) {
+        let title = format!("VLM · {}", action.label());
+        let header = preview_header(&title, &item_meta(item));
+        let copy_button = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy result")
+            .build();
+        copy_button.add_css_class("flat");
+        header.pack_end(&copy_button);
+
+        let view = gtk::TextView::builder()
+            .editable(false)
+            .cursor_visible(false)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .top_margin(16)
+            .bottom_margin(16)
+            .left_margin(16)
+            .right_margin(16)
+            .build();
+        view.buffer().set_text(text);
+        view.add_css_class("clipshot-preview-text");
+        if matches!(
+            action,
+            ImageAction::Code | ImageAction::Latex | ImageAction::Json
+        ) {
+            view.add_css_class("clipshot-preview-mono");
+        }
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .child(&view)
+            .build();
+        let toast = adw::ToastOverlay::new();
+        toast.set_child(Some(&scrolled));
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
+        toolbar.set_content(Some(&toast));
+
+        let generation = self.preview_generation.get().wrapping_add(1);
+        self.preview_generation.set(generation);
+        let tag = format!("vlm-{generation}");
+        let page = adw::NavigationPage::builder()
+            .tag(&tag)
+            .title(action.label())
+            .child(&toolbar)
+            .build();
+
+        {
+            let weak = Rc::downgrade(self);
+            let overlay = toast.clone();
+            let copy_text = text.to_owned();
+            copy_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.handle.copy_text(copy_text.clone());
+                    let toast = adw::Toast::new("Copied to clipboard");
+                    toast.set_timeout(2);
+                    overlay.add_toast(toast);
+                }
+            });
+        }
+
+        self.present_preview(page);
+    }
     fn show_image_preview(self: &Rc<Self>, item: &Item) {
         let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
         surface.add_css_class("clipshot-preview");
@@ -2404,8 +2914,13 @@ impl Ui {
             surface.append(&fallback);
         }
 
+        let header = preview_header("Image preview", &item_meta(item));
+        if self.handle.vlm_actions_enabled() {
+            header.pack_end(&self.vlm_menu_button(item));
+        }
+
         let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&preview_header("Image preview", &item_meta(item)));
+        toolbar.add_top_bar(&header);
         toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
         toolbar.set_content(Some(&surface));
 

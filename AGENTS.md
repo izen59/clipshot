@@ -64,7 +64,7 @@ src/settings.rs   database/server status snapshots + health report
 src/paths.rs      XDG/model/llama path resolution
 src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode, width policy
 src/infer.rs      llama-server supervision, GPU/CPU offload, text/image embeddings
-src/vlm.rs        experimental VLM runtime: separate llama-server, actions and captions
+src/vlm.rs        optional VLM runtime: separate llama-server, image actions and captions
 src/mmproj.rs     one-time GGUF metadata patch: disable the unused audio encoder
 src/capture.rs    CaptureMode and extension capture proxy
 examples/ocr_probe.rs    dev-only OCR timing/accuracy probe
@@ -128,16 +128,16 @@ required for the real session to load changed extension code.
 | S2 | one-window UI, hybrid search, paste, pin/forget, thumbnails/preview | implemented; search, filters, row actions, in-window previews and pause banner complete; Shift+Insert nested check passes; formal four-app matrix not recorded |
 | S3 | screenshot/OCR tools, clipboard image ingestion, managed image store, PP-OCRv6 | implemented; nested harness passes; real-session region/OCR/retry confirmed |
 | S4 | EmbeddingGemma-2 text + image vectors, Vulkan llama-server, RRF, backfill, audio patch | implemented; GPU path and image search used in the real session |
-| S5 | optional VLM image actions and caption search | probe complete; product integration pending |
+| S5 | VLM image actions and caption search | implemented; nested action menu, preview, caption worker and caption-only search pass; real-session checks pending |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
 manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
 multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
-a Settings page with database health/maintenance, embedding-server controls and a hotkey editor,
-empty states and per-item embedding status, plus the app/dock/panel icons and the
-`clipshot --show` desktop entry.
+a Settings page with database health/maintenance, embedding-server controls, a hotkey editor and
+optional image understanding (VLM actions plus opt-in search descriptions), empty states and
+per-item embedding status, plus the app/dock/panel icons and the `clipshot --show` desktop entry.
 
 Definition of done for every stage:
 
@@ -266,9 +266,22 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   mid-flight. The Settings page writes this value back to `config.json` atomically (`0600`).
 - The VLM is optional and additive. `src/vlm.rs` runs a second `llama-server` child with
   `qwen35`; pass `--jinja`, `--chat-template-kwargs '{"enable_thinking":false}'`, the image
-  token limits, and `-ngl all` when a DRM render node exists. It must never write OCR text,
-  item vectors, the FTS triggers or `captions` from the core path. Phase 1 is the probe only;
-  no product UI or search index is wired to it.
+  token limits, and `-ngl all` when a DRM render node exists. It must never replace OCR text,
+  item vectors or the item FTS triggers. Image actions are preview-first and do not create
+  history rows. Captions use separate `captions`/`captions_fts`/`caption_vectors` tables and
+  join search as weighted (0.5) RRF lists; disabling or clearing them must restore the original
+  two-list fusion exactly.
+- Caption generation runs in a background worker and an optional one-shot Settings batch. Both
+  use `caption_one`; the batch sets `captioning` so the worker pauses. Do not retry the same
+  failed row forever in one run. `vlm_captions` defaults to false; sparse mode only describes
+  images whose OCR text is missing or under 80 characters. The VLM idle timeout is
+  `vlm_idle_minutes` (default 3), independent of the embedding child. Clearing descriptions
+  bumps `caption_epoch`; `caption_one` re-checks it before storing so an in-flight result cannot
+  reappear.
+- The row menu must build its model in the popover's `show` handler, not only in
+  `MenuButton::activate`; otherwise the popover can open empty. VLM result pages use unique
+  navigation tags (`vlm-N`) so pushing a result from an open image preview cannot trigger
+  `AdwNavigationView` duplicate-tag warnings.
 - Probe findings on the target machine: code, Markdown (tables/documents/UI/handwriting), LaTeX,
   receipt JSON and read-text (including rotated text OCR missed) are strong; CSV mangles thousands
   separators and chart values, and translation of short French/German phrases is unreliable.
