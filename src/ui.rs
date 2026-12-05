@@ -274,7 +274,6 @@ pub fn build(
     let menu = gtk::gio::Menu::new();
     let app_section = gtk::gio::Menu::new();
     app_section.append(Some("Settings"), Some("win.settings"));
-    app_section.append(Some("Clear Search"), Some("win.clear-search"));
     menu.append_section(None, &app_section);
     let quit_section = gtk::gio::Menu::new();
     quit_section.append(Some("Quit clipshot"), Some("win.quit"));
@@ -285,7 +284,7 @@ pub fn build(
         .tooltip_text("Main menu")
         .build();
     menu_button.add_css_class("flat");
-    header.pack_end(&menu_button);
+    header.pack_start(&menu_button);
 
     let banner = adw::Banner::new("Clipboard recording is paused");
     banner.set_button_label(Some("Resume"));
@@ -773,18 +772,6 @@ impl Ui {
         });
 
         let actions = gtk::gio::SimpleActionGroup::new();
-
-        let clear = gtk::gio::SimpleAction::new("clear-search", None);
-        {
-            let weak = Rc::downgrade(self);
-            clear.connect_activate(move |_, _| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.search.set_text("");
-                    ui.search.grab_focus();
-                }
-            });
-        }
-        actions.add_action(&clear);
 
         let settings = gtk::gio::SimpleAction::new("settings", None);
         {
