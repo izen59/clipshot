@@ -95,6 +95,18 @@ rows contribute nothing, so hidden image OCR text never leaves the manager.
 There is no soft-delete and no trash. The database operation is immediate. Verify with
 `docs/VERIFY.md`.
 
+## Settings actions
+
+- Integrity checks run `PRAGMA quick_check`, `PRAGMA foreign_key_check` and vector-length
+  checks. They only read metadata; no item text or image bytes are logged.
+- Optimize/VACUUM and FTS rebuild operate on the manager database. Reindex reads the
+  manager-owned image file (or falls back to OCR text) to recover a vector; failures log the
+  item ID and error only.
+- Reindex never writes to `~/Pictures/clipshot`; it only reads the manager copy under
+  `$XDG_DATA_HOME/clipshot/images`.
+- Start/restart/stop controls the loopback `llama-server` child. No settings action exposes a
+  remote network listener or arbitrary command execution.
+
 ## D-Bus exposure
 
 - Both services are on the session bus, same user. There is no authentication because the bus

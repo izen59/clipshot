@@ -74,6 +74,24 @@ pub struct ImageRow {
     pub pinned: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DbStats {
+    pub items: i64,
+    pub text_items: i64,
+    pub image_items: i64,
+    pub pinned: i64,
+    pub vectors: i64,
+    pub missing_vectors: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReindexItem {
+    pub id: i64,
+    pub kind: String,
+    pub text: Option<String>,
+    pub path: Option<String>,
+}
+
 impl Item {
     /// Text shown in the history window. Image rows keep OCR text for FTS and
     /// semantic search, but the manager must never display it.
@@ -355,6 +373,106 @@ impl Db {
         Ok(conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))?)
     }
 
+    pub fn stats(&self) -> Result<DbStats> {
+        let conn = self.connection()?;
+        let items = conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))?;
+        let text_items = conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE kind = 'text'",
+            [],
+            |row| row.get(0),
+        )?;
+        let image_items = conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE kind = 'image'",
+            [],
+            |row| row.get(0),
+        )?;
+        let pinned = conn.query_row("SELECT COUNT(*) FROM items WHERE pinned = 1", [], |row| {
+            row.get(0)
+        })?;
+        let vectors = conn.query_row("SELECT COUNT(*) FROM vectors", [], |row| row.get(0))?;
+        let missing_vectors = conn.query_row(
+            "SELECT COUNT(*) FROM items i
+             LEFT JOIN vectors v ON v.item_id = i.id
+             WHERE v.item_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+
+        Ok(DbStats {
+            items,
+            text_items,
+            image_items,
+            pinned,
+            vectors,
+            missing_vectors,
+        })
+    }
+
+    pub fn quick_check(&self) -> Result<Vec<String>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare("PRAGMA quick_check")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn foreign_key_issue_count(&self) -> Result<i64> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+        let mut rows = stmt.query([])?;
+        let mut count = 0i64;
+        while rows.next()?.is_some() {
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn bad_vector_count(&self) -> Result<i64> {
+        let expected = (crate::infer::EMBED_DIM * std::mem::size_of::<f32>()) as i64;
+        let conn = self.connection()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM vectors WHERE length(vec) != ?1",
+            params![expected],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn optimize(&self) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;")?;
+        Ok(())
+    }
+
+    pub fn rebuild_fts(&self) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute("INSERT INTO items_fts(items_fts) VALUES('rebuild')", [])?;
+        Ok(())
+    }
+
+    /// Rows without a vector, oldest first. Includes image rows so a reindex
+    /// can recover their visual vectors instead of only the OCR-text fallback.
+    pub fn missing_vector_items(&self, limit: u32) -> Result<Vec<ReindexItem>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT i.id, i.kind, i.text, i.path
+             FROM items i
+             LEFT JOIN vectors v ON v.item_id = i.id
+             WHERE v.item_id IS NULL
+             ORDER BY i.ts ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(ReindexItem {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                text: row.get(2)?,
+                path: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     pub fn set_vector(&self, id: i64, vector: &[f32]) -> Result<()> {
         let bytes: Vec<u8> = vector
             .iter()
@@ -546,6 +664,62 @@ mod tests {
 
         db.set_pinned_many(&[first, second], false).unwrap();
         assert!(db.recent(10).unwrap().iter().all(|item| !item.pinned));
+    }
+
+    #[test]
+    fn stats_and_health_checks_report_database_state() {
+        let db = Db::open_in_memory().unwrap();
+        let (text, _) = db.insert_text("alpha", None).unwrap();
+        db.insert_text("beta", None).unwrap();
+        db.insert_image("stats", Some(b"thumb"), None, None, Some("/tmp/stats.png"))
+            .unwrap();
+        db.set_pinned(text, true).unwrap();
+        db.set_vector(text, &[0.1, 0.2]).unwrap();
+
+        let stats = db.stats().unwrap();
+        assert_eq!(stats.items, 3);
+        assert_eq!(stats.text_items, 2);
+        assert_eq!(stats.image_items, 1);
+        assert_eq!(stats.pinned, 1);
+        assert_eq!(stats.vectors, 1);
+        assert_eq!(stats.missing_vectors, 2);
+
+        assert_eq!(db.quick_check().unwrap(), vec!["ok".to_owned()]);
+        assert_eq!(db.foreign_key_issue_count().unwrap(), 0);
+        assert_eq!(db.bad_vector_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn missing_vector_items_include_images() {
+        let db = Db::open_in_memory().unwrap();
+        let (text, _) = db.insert_text("already indexed", None).unwrap();
+        db.set_vector(text, &[1.0, 0.0]).unwrap();
+        let (image, _) = db
+            .insert_image(
+                "missing",
+                Some(b"thumb"),
+                None,
+                None,
+                Some("/tmp/missing.png"),
+            )
+            .unwrap();
+
+        let pending = db.missing_vector_items(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, image);
+        assert_eq!(pending[0].kind, "image");
+        assert_eq!(pending[0].path.as_deref(), Some("/tmp/missing.png"));
+    }
+
+    #[test]
+    fn optimize_and_rebuild_keep_search_working() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_text("optimize me", None).unwrap();
+        db.optimize().unwrap();
+        db.rebuild_fts().unwrap();
+
+        assert_eq!(db.search_fts("optimize", 10).unwrap().len(), 1);
+        assert_eq!(db.quick_check().unwrap(), vec!["ok".to_owned()]);
     }
 
     #[test]

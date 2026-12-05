@@ -1,16 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::bail;
+use anyhow::{bail, Context};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::capture::CaptureMode;
-use crate::db::{Db, Item};
+use crate::db::{Db, Item, ReindexItem};
 use crate::infer::Infer;
 use crate::paths::Paths;
 use crate::secrets::SecretFilter;
+use crate::settings::{HealthReport, SettingsSnapshot};
 
 /// Reject absurd clipboard payloads before decoding them.
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -39,7 +40,29 @@ pub enum UiCommand {
     SearchResults { generation: u64, items: Vec<Item> },
     SearchFailed { generation: u64 },
     EmbeddingChanged { id: i64, state: EmbeddingState },
+    Settings(SettingsEvent),
     Quit,
+}
+
+#[derive(Debug, Clone)]
+pub enum SettingsEvent {
+    Snapshot(SettingsSnapshot),
+    Health(HealthReport),
+    ReindexProgress {
+        done: usize,
+        total: usize,
+        failed: usize,
+    },
+    ReindexFinished {
+        indexed: usize,
+        failed: usize,
+        total: usize,
+        error: Option<String>,
+    },
+    Message {
+        text: String,
+        error: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -53,6 +76,8 @@ pub struct AppHandle {
     paused: Arc<AtomicBool>,
     last_written: Arc<Mutex<Option<(String, Instant)>>>,
     embedding: Arc<Mutex<HashMap<i64, EmbeddingState>>>,
+    reindexing: Arc<AtomicBool>,
+    server_action: Arc<AtomicBool>,
 }
 
 impl AppHandle {
@@ -74,6 +99,8 @@ impl AppHandle {
             paused: Arc::new(AtomicBool::new(false)),
             last_written: Arc::new(Mutex::new(None)),
             embedding: Arc::new(Mutex::new(HashMap::new())),
+            reindexing: Arc::new(AtomicBool::new(false)),
+            server_action: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -81,6 +108,10 @@ impl AppHandle {
         if self.tx.send(command).is_err() {
             eprintln!("clipshot: UI command channel is closed");
         }
+    }
+
+    fn send_settings(&self, event: SettingsEvent) {
+        self.send(UiCommand::Settings(event));
     }
 
     /// Current embedding state for a row. The DB flag is the durable source of
@@ -199,6 +230,251 @@ impl AppHandle {
 
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn settings_snapshot(&self) {
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let server = match handle.infer.health().await {
+                Ok(status) => status,
+                Err(error) => {
+                    eprintln!("clipshot: embedding server health check failed: {error}");
+                    handle.infer.server_status().await
+                }
+            };
+
+            match crate::settings::snapshot(&handle.db, &handle.paths, server) {
+                Ok(snapshot) => handle.send_settings(SettingsEvent::Snapshot(snapshot)),
+                Err(error) => handle.send_settings(SettingsEvent::Message {
+                    text: format!("Could not read settings: {error}"),
+                    error: true,
+                }),
+            }
+        });
+    }
+
+    pub fn check_database(&self) {
+        let db = self.db.clone();
+        let paths = self.paths.clone();
+        let handle = self.clone();
+        self.runtime
+            .spawn_blocking(move || match crate::settings::check(&db, &paths) {
+                Ok(report) => handle.send_settings(SettingsEvent::Health(report)),
+                Err(error) => handle.send_settings(SettingsEvent::Message {
+                    text: format!("Database check failed: {error}"),
+                    error: true,
+                }),
+            });
+    }
+
+    pub fn optimize_database(&self) {
+        let handle = self.clone();
+        self.runtime
+            .spawn_blocking(move || match handle.db.optimize() {
+                Ok(()) => {
+                    handle.send_settings(SettingsEvent::Message {
+                        text: "Database optimized".to_owned(),
+                        error: false,
+                    });
+                    handle.settings_snapshot();
+                }
+                Err(error) => handle.send_settings(SettingsEvent::Message {
+                    text: format!("Optimize failed: {error}"),
+                    error: true,
+                }),
+            });
+    }
+
+    pub fn rebuild_search_index(&self) {
+        let handle = self.clone();
+        self.runtime
+            .spawn_blocking(move || match handle.db.rebuild_fts() {
+                Ok(()) => {
+                    handle.send_settings(SettingsEvent::Message {
+                        text: "Search index rebuilt".to_owned(),
+                        error: false,
+                    });
+                    handle.settings_snapshot();
+                }
+                Err(error) => handle.send_settings(SettingsEvent::Message {
+                    text: format!("Search index rebuild failed: {error}"),
+                    error: true,
+                }),
+            });
+    }
+
+    pub fn reindex_embeddings(&self) {
+        if self.reindexing.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "Reindex is already running".to_owned(),
+                error: false,
+            });
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let readiness = crate::infer::status(&handle.paths);
+            if !readiness.ready {
+                handle.reindexing.store(false, Ordering::SeqCst);
+                handle.send_settings(SettingsEvent::Message {
+                    text: "Reindex needs the llama-server binary and embedding model".to_owned(),
+                    error: true,
+                });
+                return;
+            }
+
+            let total = match handle.db.stats() {
+                Ok(stats) => stats.missing_vectors.max(0) as usize,
+                Err(error) => {
+                    handle.reindexing.store(false, Ordering::SeqCst);
+                    handle.send_settings(SettingsEvent::Message {
+                        text: format!(
+                            "Reindex failed: could not count missing embeddings: {error}"
+                        ),
+                        error: true,
+                    });
+                    return;
+                }
+            };
+
+            let mut attempted = HashSet::new();
+            let mut done = 0usize;
+            let mut indexed = 0usize;
+            let mut failed = 0usize;
+            let mut fatal = None;
+
+            loop {
+                let pending = match handle.db.missing_vector_items(16) {
+                    Ok(items) => items,
+                    Err(error) => {
+                        fatal = Some(format!("Could not read pending items: {error}"));
+                        break;
+                    }
+                };
+                let next: Vec<ReindexItem> = pending
+                    .into_iter()
+                    .filter(|item| attempted.insert(item.id))
+                    .collect();
+                if next.is_empty() {
+                    break;
+                }
+
+                for item in next {
+                    handle.begin_embedding(item.id);
+                    let result = embed_reindex_item(&handle.infer, &item).await;
+                    match result {
+                        Ok(vector) => match handle.db.set_vector(item.id, &vector) {
+                            Ok(()) => {
+                                finish_embedding_task(
+                                    &handle.db,
+                                    &handle,
+                                    item.id,
+                                    EmbeddingState::Ready,
+                                );
+                                indexed += 1;
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "clipshot: reindex storing vector for item {} failed: {error}",
+                                    item.id
+                                );
+                                finish_embedding_task(
+                                    &handle.db,
+                                    &handle,
+                                    item.id,
+                                    EmbeddingState::Failed,
+                                );
+                                failed += 1;
+                            }
+                        },
+                        Err(error) => {
+                            eprintln!("clipshot: reindex item {} failed: {error}", item.id);
+                            finish_embedding_task(
+                                &handle.db,
+                                &handle,
+                                item.id,
+                                EmbeddingState::Failed,
+                            );
+                            failed += 1;
+                        }
+                    }
+
+                    done += 1;
+                    handle.send_settings(SettingsEvent::ReindexProgress {
+                        done,
+                        total: total.max(done),
+                        failed,
+                    });
+                }
+            }
+
+            handle.reindexing.store(false, Ordering::SeqCst);
+            handle.send_settings(SettingsEvent::ReindexFinished {
+                indexed,
+                failed,
+                total: total.max(done),
+                error: fatal,
+            });
+            handle.send(UiCommand::Refresh);
+            handle.settings_snapshot();
+        });
+    }
+
+    pub fn restart_embedding_server(&self) {
+        if self.server_action.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "Embedding server action is already running".to_owned(),
+                error: false,
+            });
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let event = match handle.infer.restart().await {
+                Ok(status) => SettingsEvent::Message {
+                    text: format!(
+                        "Embedding server started on 127.0.0.1:{} ({})",
+                        status.port.unwrap_or(0),
+                        if status.gpu { "GPU" } else { "CPU" }
+                    ),
+                    error: false,
+                },
+                Err(error) => SettingsEvent::Message {
+                    text: format!("Could not start embedding server: {error}"),
+                    error: true,
+                },
+            };
+            handle.server_action.store(false, Ordering::SeqCst);
+            handle.send_settings(event);
+            handle.settings_snapshot();
+        });
+    }
+
+    pub fn stop_embedding_server(&self) {
+        if self.server_action.swap(true, Ordering::SeqCst) {
+            self.send_settings(SettingsEvent::Message {
+                text: "Embedding server action is already running".to_owned(),
+                error: false,
+            });
+            return;
+        }
+
+        let handle = self.clone();
+        self.runtime.spawn(async move {
+            let stopped = handle.infer.stop().await;
+            handle.server_action.store(false, Ordering::SeqCst);
+            handle.send_settings(SettingsEvent::Message {
+                text: if stopped {
+                    "Embedding server stopped".to_owned()
+                } else {
+                    "Embedding server was not running".to_owned()
+                },
+                error: false,
+            });
+            handle.settings_snapshot();
+        });
     }
 
     /// Ask the extension to set the clipboard, restore the remembered focus and
@@ -607,6 +883,40 @@ impl AppHandle {
     pub fn db(&self) -> &Arc<Db> {
         &self.db
     }
+}
+
+/// Embed one row for a settings reindex, preferring the managed image bytes
+/// and falling back to stored text/OCR when the image is gone or unreadable.
+async fn embed_reindex_item(infer: &Infer, item: &ReindexItem) -> anyhow::Result<Vec<f32>> {
+    if item.kind == "image" {
+        if let Some(path) = item.path.as_deref() {
+            match std::fs::read(path) {
+                Ok(bytes) => match image_kind(&bytes, "") {
+                    Ok((_, mime)) => match infer.embed_image(&bytes, &mime).await {
+                        Ok(vector) => return Ok(vector),
+                        Err(error) => eprintln!(
+                            "clipshot: reindex image {} embedding failed ({error}); using OCR text",
+                            item.id
+                        ),
+                    },
+                    Err(error) => eprintln!(
+                        "clipshot: reindex image {} is unreadable ({error}); using OCR text",
+                        item.id
+                    ),
+                },
+                Err(error) => eprintln!(
+                    "clipshot: reindex could not read image {} ({error}); using OCR text",
+                    item.id
+                ),
+            }
+        }
+    }
+
+    let text = item
+        .text
+        .as_deref()
+        .context("item has no text or readable image file")?;
+    infer.embed_document(text).await
 }
 
 /// Resolve an embedding task without leaving a stale "indexing" entry when the

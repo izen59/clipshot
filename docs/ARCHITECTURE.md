@@ -203,6 +203,12 @@ second navigation page, so there is no second window and no dialog stacking.
   held, or the search field is empty.
 - A text preview shows the full stored text with a Copy action. An image preview reads the
   manager-owned full-resolution file, falling back to the stored thumbnail if it is missing.
+- Settings is a lazily-built in-window navigation page. It shows database counts/storage and
+  llama-server/model status; checks SQLite integrity, foreign keys, vector sizes and managed
+  image files; and can optimize the database, rebuild FTS, reindex missing text/image
+  embeddings and start/restart/stop the embedding child. DB checks and maintenance run on
+  `spawn_blocking`; reindex and server actions run on the Tokio runtime and post progress back
+  to the GTK thread.
 - Indexing status is not polled. `Item.embedded` is derived from the `vectors` table, and
   `AppHandle` keeps an in-memory `EmbeddingState` for work in flight or failed in this process.
   `embed_item`/`embed_image_item` emit `UiCommand::EmbeddingChanged { id, state }` when a task
@@ -261,8 +267,9 @@ image at all.
   work off the GTK thread when ingest/OCR grows.
 - `llama-server`: one child for embeddings, ephemeral port chosen by binding `127.0.0.1:0`,
   health-checked, and killed on a graceful exit. A SIGTERM can orphan the child; the next
-  embedding request starts a fresh server. There is no idle unload or backoff yet. VLM would be
-  a second, lazy child later.
+  embedding request starts a fresh server. There is no automatic idle unload or backoff yet;
+  the Settings page can stop or restart the child manually. VLM would be a second, lazy child
+  later.
 - The app starts hidden under systemd (`--hidden`) and only presents on demand. `clipshot
   --show` (and the desktop entry) activates the resident instance through `ShowHistory`. The
   extension watches `org.clipshot.App` and adds the panel button plus hotkeys only while that

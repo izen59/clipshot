@@ -200,6 +200,29 @@ described in ADR-004. Do not paper over it with delays.
 13. Switch the system between light and dark style; text, selection, chips and previews stay
     readable.
 
+### Settings
+
+1. Open the main menu and choose Settings, or press `Ctrl+,`. The page shows item, text, image,
+   pinned, vector and missing-vector counts plus database and image-store sizes. Escape or the
+   back arrow returns to the list.
+2. Click Check on a normal database. Integrity becomes `Healthy · quick_check ok · 0 foreign-key
+   issues · 0 malformed vectors · 0 missing image files` and a toast confirms it. Rename one
+   manager-owned image file under `$XDG_DATA_HOME/clipshot/images` and check again: the report
+   must show a missing image file; restore the file afterwards.
+3. Click Reindex when vectors are missing. The row shows progress, each affected row updates its
+   embedding badge, and the finished toast reports the count. Text and image rows must both be
+   recovered; an image whose file is missing falls back to its stored OCR text. Reindex with no
+   missing vectors reports `Nothing to reindex`.
+4. Click Optimize. The database size should shrink or stay the same and a toast confirms the
+   operation. Click Rebuild Index; keyword search must still return the same rows afterwards.
+5. The embedding server section shows the llama-server binary, embedder/projector readiness and
+   whether the child is stopped, running, healthy and on GPU/CPU. `Start`/`Restart` must launch
+   it and the status must become `Running … healthy`; `Stop` must terminate the process and
+   update the status. Confirm with `pgrep -af llama-server`.
+6. With the server stopped, run a search that needs embeddings; the next embedding request
+   should start it again.
+7. Settings actions must not delete or modify `~/Pictures/clipshot`.
+
 ### Embedding status
 
 1. Open the manager. Every row has a small status after the source and time: `Indexed`,

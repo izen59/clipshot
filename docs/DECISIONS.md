@@ -326,3 +326,24 @@ Ctrl+A, while keeping single-click paste/preview. Selection survives a pin refre
 forget. Batch Copy joins text rows with newlines and never includes image OCR. The per-press
 `activate-on-single-click` toggle is required by GTK; removing it restores the
 Ctrl/Shift-clicks-activate bug.
+
+## ADR-022 — Settings is an in-window maintenance page
+
+**Context:** Database health, embedding coverage and llama-server state were only visible in the
+journal, `--doctor` or SQL. Users need a safe place to check integrity, recover missing vectors,
+rebuild FTS, compact the database and stop/restart the embedding child without a second app or
+manual systemd commands.
+
+**Decision:** Add a lazily-built Settings page to the existing `AdwNavigationView` (main menu or
+`Ctrl+,`). It is a status dashboard plus explicit maintenance actions: quick_check, foreign-key
+and vector-size checks, missing-image detection, VACUUM/optimize, FTS rebuild, missing-vector
+reindex, and start/restart/stop of the embedding server. DB checks and maintenance run on
+`spawn_blocking`; reindex and server actions run on the Tokio runtime and post progress/status
+events to the GTK thread. Reindex uses the same image-first/OCR-fallback embedding path as
+ingestion. Hotkeys and other configurable settings remain in GSettings for now.
+
+**Consequences:** There is still one window and no second process. The page can report and
+repair common search/index problems, and stopping the server frees RAM/VRAM without disabling
+the manager. Reindex is idempotent because it only targets rows without vectors; failures leave
+the row marked `Index failed` and can be retried. Destructive original-file deletion is still
+not exposed: Settings never touches `~/Pictures/clipshot`.

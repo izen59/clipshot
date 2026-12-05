@@ -60,6 +60,7 @@ src/dbus.rs       org.clipshot.App interface + UiCommand
 src/db.rs         SQLite, schema, FTS triggers, dedupe, vectors
 src/search.rs     FTS query sanitising + reciprocal-rank fusion
 src/secrets.rs    exclusion list + regex/Luhn filters
+src/settings.rs   database/server status snapshots + health report
 src/paths.rs      XDG/model/llama path resolution
 src/ocr.rs        PP-OCRv6 det+rec, box extraction, CTC decode, width policy
 src/infer.rs      llama-server supervision, GPU/CPU offload, text/image embeddings
@@ -125,8 +126,9 @@ Current functionality also includes standalone manager copies of images, screens
 preview, right-click retry in the region selector, a capped image history (500 / 2 GiB), the
 manager window with hybrid search, All/Text/Images/Pinned filters, row actions, Ctrl/Shift
 multi-select with a batch bar and context menu, in-window text/image previews, a pause banner,
-empty states and per-item embedding status, plus the app/dock/panel icons and the
-`clipshot --show` desktop entry.
+a Settings page with database health/maintenance and embedding-server controls, empty states
+and per-item embedding status, plus the app/dock/panel icons and the `clipshot --show` desktop
+entry.
 
 Definition of done for every stage:
 
@@ -241,6 +243,10 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   its multiple-selection path. The manager's capture-phase click controller flips the property
   per press; do not remove it. Batch Forget must use `Db::forget_many` in one transaction, never
   a loop of single deletes, and batch Copy must include text rows only (never image OCR).
+- Settings maintenance must stay off the GTK thread: use `spawn_blocking` for SQLite checks and
+  VACUUM, and the Tokio runtime for reindex/server actions. Reindex targets rows without vectors,
+  embeds the managed image first and falls back to OCR text, and must not retry the same failed
+  row forever in one run.
 - Global keybindings must include `Shell.ActionMode.POPUP`. GNOME sets the action mode to
   `POPUP` while a top-bar menu, quick-settings/notification popover or app-indicator menu is
   open; `NORMAL | OVERVIEW` alone makes the capture/OCR/clipboard-manager hotkeys dead until

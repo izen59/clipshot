@@ -8,7 +8,8 @@ use gtk::glib;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use clipshot::db::{Db, Item};
-use clipshot::dbus::{AppHandle, EmbeddingState, UiCommand};
+use clipshot::dbus::{AppHandle, EmbeddingState, SettingsEvent, UiCommand};
+use clipshot::settings::{HealthReport, SettingsSnapshot};
 
 const LIMIT: u32 = 100;
 
@@ -207,6 +208,9 @@ struct Ui {
     paused: Cell<bool>,
     search_pending: Cell<bool>,
     suppress_activation: Cell<bool>,
+    settings_page: RefCell<Option<adw::NavigationPage>>,
+    settings: RefCell<Option<SettingsWidgets>>,
+    reindex_active: Cell<bool>,
     db: Arc<Db>,
     handle: AppHandle,
 }
@@ -216,6 +220,24 @@ struct EmbeddingBadge {
     container: gtk::Box,
     spinner: gtk::Spinner,
     label: gtk::Label,
+}
+
+#[derive(Clone)]
+struct SettingsWidgets {
+    toast: adw::ToastOverlay,
+    db_summary: adw::ActionRow,
+    db_storage: adw::ActionRow,
+    db_integrity: adw::ActionRow,
+    db_integrity_button: gtk::Button,
+    db_embeddings: adw::ActionRow,
+    db_reindex_button: gtk::Button,
+    db_maintenance: adw::ActionRow,
+    llama_runtime: adw::ActionRow,
+    llama_model: adw::ActionRow,
+    llama_mmproj: adw::ActionRow,
+    llama_server: adw::ActionRow,
+    llama_restart_button: gtk::Button,
+    llama_stop_button: gtk::Button,
 }
 
 pub fn build(
@@ -250,8 +272,13 @@ pub fn build(
     header.pack_end(&pause_button);
 
     let menu = gtk::gio::Menu::new();
-    menu.append(Some("Clear Search"), Some("win.clear-search"));
-    menu.append(Some("Quit clipshot"), Some("win.quit"));
+    let app_section = gtk::gio::Menu::new();
+    app_section.append(Some("Settings"), Some("win.settings"));
+    app_section.append(Some("Clear Search"), Some("win.clear-search"));
+    menu.append_section(None, &app_section);
+    let quit_section = gtk::gio::Menu::new();
+    quit_section.append(Some("Quit clipshot"), Some("win.quit"));
+    menu.append_section(None, &quit_section);
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
@@ -427,6 +454,9 @@ pub fn build(
         paused: Cell::new(handle.paused()),
         search_pending: Cell::new(false),
         suppress_activation: Cell::new(false),
+        settings_page: RefCell::new(None),
+        settings: RefCell::new(None),
+        reindex_active: Cell::new(false),
         db,
         handle,
     });
@@ -492,6 +522,7 @@ pub fn build(
                     }
                     ui_for_commands.sync_activity_indicator();
                 }
+                UiCommand::Settings(event) => ui_for_commands.handle_settings_event(event),
                 UiCommand::Quit => {
                     app_for_commands.quit();
                     break;
@@ -664,12 +695,16 @@ impl Ui {
                             ui.window.set_visible(false);
                         }
                     } else {
-                        ui.close_preview();
+                        ui.close_subpage();
                     }
                     return glib::Propagation::Stop;
                 }
                 if !main {
                     return glib::Propagation::Proceed;
+                }
+                if ctrl && key == gtk::gdk::Key::comma {
+                    ui.show_settings();
+                    return glib::Propagation::Stop;
                 }
                 if ctrl && lower == gtk::gdk::Key::a {
                     // Let the search entry keep Ctrl+A when it has text to select.
@@ -751,6 +786,17 @@ impl Ui {
         }
         actions.add_action(&clear);
 
+        let settings = gtk::gio::SimpleAction::new("settings", None);
+        {
+            let weak = Rc::downgrade(self);
+            settings.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.show_settings();
+                }
+            });
+        }
+        actions.add_action(&settings);
+
         let quit = gtk::gio::SimpleAction::new("quit", None);
         {
             let handle = self.handle.clone();
@@ -762,7 +808,7 @@ impl Ui {
     }
 
     fn present_history(self: &Rc<Self>) {
-        self.close_preview();
+        self.close_subpage();
         self.window.present();
         self.search.grab_focus();
         self.search.select_region(0, -1);
@@ -1515,9 +1561,10 @@ impl Ui {
         }
     }
 
-    fn close_preview(&self) {
+    fn close_subpage(&self) {
         if !self.on_main_page() {
             self.nav.pop_to_tag("main");
+            self.search.grab_focus();
         }
     }
 
@@ -1534,6 +1581,389 @@ impl Ui {
             self.nav.pop_to_tag("main");
         }
         self.nav.push(&page);
+    }
+
+    fn show_settings(self: &Rc<Self>) {
+        let page = self.ensure_settings_page();
+        if self
+            .nav
+            .visible_page()
+            .and_then(|page| page.tag())
+            .as_deref()
+            != Some("settings")
+        {
+            self.close_subpage();
+            self.nav.push(&page);
+        }
+        self.handle.settings_snapshot();
+    }
+
+    fn ensure_settings_page(self: &Rc<Self>) -> adw::NavigationPage {
+        if let Some(page) = self.settings_page.borrow().as_ref() {
+            return page.clone();
+        }
+        let (page, widgets) = self.build_settings_page();
+        *self.settings_page.borrow_mut() = Some(page.clone());
+        *self.settings.borrow_mut() = Some(widgets);
+        page
+    }
+
+    fn build_settings_page(self: &Rc<Self>) -> (adw::NavigationPage, SettingsWidgets) {
+        let preferences = adw::PreferencesPage::new();
+
+        let db_group = adw::PreferencesGroup::builder().title("Database").build();
+        let db_summary = settings_row("History", "Loading…");
+        let db_storage = settings_row("Storage", "Loading…");
+        let db_integrity = settings_row("Integrity", "Not checked");
+        let db_integrity_button = gtk::Button::with_label("Check");
+        db_integrity_button.add_css_class("flat");
+        db_integrity.add_suffix(&db_integrity_button);
+        let db_embeddings = settings_row("Embeddings", "Loading…");
+        let db_reindex_button = gtk::Button::with_label("Reindex");
+        db_reindex_button.add_css_class("flat");
+        db_embeddings.add_suffix(&db_reindex_button);
+        let db_maintenance = settings_row(
+            "Maintenance",
+            "Optimize the database or rebuild the full-text index.",
+        );
+        let db_optimize_button = gtk::Button::with_label("Optimize");
+        db_optimize_button.add_css_class("flat");
+        let db_fts_button = gtk::Button::with_label("Rebuild Index");
+        db_fts_button.add_css_class("flat");
+        let maintenance_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        maintenance_actions.append(&db_optimize_button);
+        maintenance_actions.append(&db_fts_button);
+        db_maintenance.add_suffix(&maintenance_actions);
+
+        db_group.add(&db_summary);
+        db_group.add(&db_storage);
+        db_group.add(&db_integrity);
+        db_group.add(&db_embeddings);
+        db_group.add(&db_maintenance);
+        preferences.add(&db_group);
+
+        let llama_group = adw::PreferencesGroup::builder()
+            .title("Embedding server")
+            .build();
+        let llama_runtime = settings_row("llama-server", "Checking…");
+        let llama_model = settings_row("Embedding model", "Checking…");
+        let llama_mmproj = settings_row("Image projector", "Checking…");
+        let llama_server = settings_row("Server", "Checking…");
+        let llama_restart_button = gtk::Button::with_label("Start");
+        llama_restart_button.add_css_class("flat");
+        let llama_stop_button = gtk::Button::with_label("Stop");
+        llama_stop_button.add_css_class("flat");
+        llama_stop_button.set_sensitive(false);
+        let server_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        server_actions.append(&llama_restart_button);
+        server_actions.append(&llama_stop_button);
+        llama_server.add_suffix(&server_actions);
+
+        llama_group.add(&llama_runtime);
+        llama_group.add(&llama_model);
+        llama_group.add(&llama_mmproj);
+        llama_group.add(&llama_server);
+        preferences.add(&llama_group);
+
+        let toast = adw::ToastOverlay::new();
+        toast.set_child(Some(&preferences));
+
+        let header = preview_header("Settings", "Storage, search and embeddings");
+        let refresh = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Refresh status")
+            .build();
+        refresh.add_css_class("flat");
+        header.pack_end(&refresh);
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
+        toolbar.set_content(Some(&toast));
+
+        let page = adw::NavigationPage::builder()
+            .tag("settings")
+            .title("Settings")
+            .child(&toolbar)
+            .build();
+
+        {
+            let weak = Rc::downgrade(self);
+            refresh.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.handle.settings_snapshot();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = db_integrity.clone();
+            let button = db_integrity_button.clone();
+            db_integrity_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Checking…");
+                    button.set_sensitive(false);
+                    ui.handle.check_database();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = db_embeddings.clone();
+            let button = db_reindex_button.clone();
+            db_reindex_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.reindex_active.set(true);
+                    button.set_sensitive(false);
+                    row.set_subtitle("Starting reindex…");
+                    ui.handle.reindex_embeddings();
+                }
+            });
+        }
+        {
+            let handle = self.handle.clone();
+            let row = db_maintenance.clone();
+            db_optimize_button.connect_clicked(move |_| {
+                row.set_subtitle("Optimizing database…");
+                handle.optimize_database();
+            });
+        }
+        {
+            let handle = self.handle.clone();
+            let row = db_maintenance.clone();
+            db_fts_button.connect_clicked(move |_| {
+                row.set_subtitle("Rebuilding search index…");
+                handle.rebuild_search_index();
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = llama_server.clone();
+            let stop = llama_stop_button.clone();
+            let restart = llama_restart_button.clone();
+            llama_restart_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Starting embedding server…");
+                    restart.set_sensitive(false);
+                    stop.set_sensitive(false);
+                    ui.handle.restart_embedding_server();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let row = llama_server.clone();
+            let stop = llama_stop_button.clone();
+            let restart = llama_restart_button.clone();
+            llama_stop_button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    row.set_subtitle("Stopping embedding server…");
+                    restart.set_sensitive(false);
+                    stop.set_sensitive(false);
+                    ui.handle.stop_embedding_server();
+                }
+            });
+        }
+
+        let widgets = SettingsWidgets {
+            toast,
+            db_summary,
+            db_storage,
+            db_integrity,
+            db_integrity_button,
+            db_embeddings,
+            db_reindex_button,
+            db_maintenance,
+            llama_runtime,
+            llama_model,
+            llama_mmproj,
+            llama_server,
+            llama_restart_button,
+            llama_stop_button,
+        };
+
+        (page, widgets)
+    }
+
+    fn handle_settings_event(self: &Rc<Self>, event: SettingsEvent) {
+        let Some(widgets) = self.settings.borrow().as_ref().cloned() else {
+            return;
+        };
+
+        match event {
+            SettingsEvent::Snapshot(snapshot) => {
+                self.apply_settings_snapshot(&widgets, &snapshot);
+            }
+            SettingsEvent::Health(report) => {
+                self.apply_settings_health(&widgets, &report);
+            }
+            SettingsEvent::ReindexProgress {
+                done,
+                total,
+                failed,
+            } => {
+                let suffix = if failed > 0 {
+                    format!(" · {failed} failed")
+                } else {
+                    String::new()
+                };
+                widgets
+                    .db_embeddings
+                    .set_subtitle(&format!("Reindexing {done} of {total}…{suffix}"));
+                widgets.db_reindex_button.set_sensitive(false);
+            }
+            SettingsEvent::ReindexFinished {
+                indexed,
+                failed,
+                total,
+                error,
+            } => {
+                self.reindex_active.set(false);
+                widgets.db_reindex_button.set_sensitive(true);
+                let text = if let Some(ref error) = error {
+                    format!("Reindex failed: {error}")
+                } else if total == 0 {
+                    "Nothing to reindex".to_owned()
+                } else if failed > 0 {
+                    format!("Reindexed {indexed} of {total} · {failed} failed")
+                } else {
+                    format!("Reindexed {indexed} of {total}")
+                };
+                widgets.db_embeddings.set_subtitle(&text);
+                self.settings_toast(&widgets, &text, failed > 0 || error.is_some());
+                self.refresh(false);
+            }
+            SettingsEvent::Message { text, error } => {
+                if self.reindex_active.get() && text.contains("Reindex") {
+                    self.reindex_active.set(false);
+                    widgets.db_reindex_button.set_sensitive(true);
+                }
+                if text.starts_with("Database check failed") {
+                    widgets.db_integrity.set_subtitle("Check failed");
+                    widgets.db_integrity_button.set_sensitive(true);
+                }
+                if text.starts_with("Database optimized")
+                    || text.starts_with("Optimize failed")
+                    || text.starts_with("Search index rebuilt")
+                    || text.starts_with("Search index rebuild failed")
+                {
+                    widgets
+                        .db_maintenance
+                        .set_subtitle("Optimize the database or rebuild the full-text index.");
+                }
+                self.settings_toast(&widgets, &text, error);
+            }
+        }
+    }
+
+    fn apply_settings_snapshot(&self, widgets: &SettingsWidgets, snapshot: &SettingsSnapshot) {
+        let stats = &snapshot.db.stats;
+        widgets.db_summary.set_subtitle(&format!(
+            "{} items · {} text · {} images · {} pinned",
+            stats.items, stats.text_items, stats.image_items, stats.pinned
+        ));
+        widgets.db_storage.set_subtitle(&format!(
+            "Database {} · images {} ({} files, {} missing)",
+            format_bytes(snapshot.db.db_bytes),
+            format_bytes(snapshot.db.image_bytes),
+            snapshot.db.image_files,
+            snapshot.db.missing_image_files
+        ));
+        widgets.db_storage.set_tooltip_text(Some(&snapshot.db.path));
+        widgets.db_integrity_button.set_sensitive(true);
+        if !self.reindex_active.get() {
+            widgets.db_embeddings.set_subtitle(&format!(
+                "{} vectors · {} missing",
+                stats.vectors, stats.missing_vectors
+            ));
+            widgets.db_reindex_button.set_sensitive(true);
+        }
+
+        let llama = &snapshot.llama;
+        widgets.llama_runtime.set_subtitle(
+            llama
+                .binary
+                .as_deref()
+                .unwrap_or("Not found — run ./scripts/fetch-llama.sh"),
+        );
+        widgets
+            .llama_runtime
+            .set_tooltip_text(llama.binary.as_deref());
+        widgets.llama_model.set_subtitle(&format!(
+            "{} · {}",
+            file_label(&llama.embedder),
+            if llama.embedder_ready {
+                "ready"
+            } else {
+                "missing"
+            }
+        ));
+        widgets.llama_model.set_tooltip_text(Some(&llama.embedder));
+        widgets.llama_mmproj.set_subtitle(&format!(
+            "{} · {}",
+            file_label(&llama.mmproj),
+            if llama.mmproj_ready {
+                "ready"
+            } else {
+                "missing"
+            }
+        ));
+        widgets.llama_mmproj.set_tooltip_text(Some(&format!(
+            "{}\nImage embeddings fall back to OCR text when the projector is missing.\nLog: {}",
+            llama.mmproj, llama.log_path
+        )));
+
+        let server = &llama.server;
+        let server_text = if llama.binary.is_none() {
+            "llama-server is not installed".to_owned()
+        } else if server.running {
+            let health = match server.healthy {
+                Some(true) => "healthy",
+                Some(false) => "unhealthy",
+                None => "checking health",
+            };
+            format!(
+                "Running on 127.0.0.1:{} · {} · {}",
+                server.port.unwrap_or(0),
+                if server.gpu { "GPU" } else { "CPU" },
+                health
+            )
+        } else {
+            "Stopped · starts on the next embedding/search".to_owned()
+        };
+        widgets.llama_server.set_subtitle(&server_text);
+        widgets
+            .llama_server
+            .set_tooltip_text(Some(&format!("Log: {}", llama.log_path)));
+
+        let can_start = llama.binary.is_some() && llama.embedder_ready;
+        widgets.llama_restart_button.set_sensitive(can_start);
+        widgets
+            .llama_restart_button
+            .set_label(if server.running { "Restart" } else { "Start" });
+        widgets
+            .llama_stop_button
+            .set_sensitive(server.running && can_start);
+    }
+
+    fn apply_settings_health(&self, widgets: &SettingsWidgets, report: &HealthReport) {
+        widgets.db_integrity.set_subtitle(&report.summary);
+        widgets.db_integrity_button.set_sensitive(true);
+        self.settings_toast(
+            widgets,
+            if report.ok {
+                "Database healthy"
+            } else {
+                "Database check found issues"
+            },
+            !report.ok,
+        );
+    }
+
+    fn settings_toast(&self, widgets: &SettingsWidgets, text: &str, error: bool) {
+        let toast = adw::Toast::new(text);
+        toast.set_timeout(if error { 4 } else { 2 });
+        widgets.toast.add_toast(toast);
     }
 
     fn show_text_preview(self: &Rc<Self>, item: &Item) {
@@ -1847,6 +2277,36 @@ impl Ui {
             self.pause_button.set_tooltip_text(Some("Pause recording"));
         }
     }
+}
+
+fn settings_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .subtitle_lines(2)
+        .build()
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn file_label(path: &str) -> &str {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
 }
 
 fn preview_header(title: &str, subtitle: &str) -> adw::HeaderBar {

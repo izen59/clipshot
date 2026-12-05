@@ -14,6 +14,7 @@ pub mod ocr;
 pub mod paths;
 pub mod search;
 pub mod secrets;
+pub mod settings;
 
 pub const APP_ID: &str = "org.clipshot.App";
 pub const APP_PATH: &str = "/org/clipshot/App";

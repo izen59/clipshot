@@ -9,7 +9,16 @@ use tokio::sync::Mutex;
 
 use crate::paths::Paths;
 
-const EMBED_DIM: usize = 256;
+pub const EMBED_DIM: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct ServerStatus {
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub port: Option<u16>,
+    pub healthy: Option<bool>,
+    pub gpu: bool,
+}
 
 pub fn document_input(text: &str) -> String {
     format!("title: none | text: {text}")
@@ -174,6 +183,90 @@ impl Infer {
         let port = server.port;
         *guard = Some(server);
         Ok(port)
+    }
+
+    /// Snapshot of the child process without starting it.
+    pub async fn server_status(&self) -> ServerStatus {
+        let mut guard = self.server.lock().await;
+        if let Some(server) = guard.as_mut() {
+            match server.child.try_wait() {
+                Ok(None) => {
+                    return ServerStatus {
+                        running: true,
+                        pid: server.child.id(),
+                        port: Some(server.port),
+                        healthy: None,
+                        gpu: gpu_present(),
+                    };
+                }
+                Ok(Some(_)) => {}
+                Err(error) => eprintln!("clipshot: llama-server status failed: {error}"),
+            }
+            *guard = None;
+        }
+
+        ServerStatus {
+            running: false,
+            pid: None,
+            port: None,
+            healthy: None,
+            gpu: gpu_present(),
+        }
+    }
+
+    /// Check the running server's `/health` endpoint. A stopped server is a
+    /// valid state, not an error; it starts on the next embedding request.
+    pub async fn health(&self) -> Result<ServerStatus> {
+        let mut status = self.server_status().await;
+        let Some(port) = status.port else {
+            return Ok(status);
+        };
+
+        let url = format!("http://127.0.0.1:{port}/health");
+        match tokio::time::timeout(Duration::from_secs(2), self.client.get(&url).send()).await {
+            Ok(Ok(response)) => status.healthy = Some(response.status().is_success()),
+            Ok(Err(error)) => {
+                eprintln!("clipshot: llama-server health request failed: {error}");
+                status.healthy = Some(false);
+            }
+            Err(_) => {
+                eprintln!("clipshot: llama-server health check timed out");
+                status.healthy = Some(false);
+            }
+        }
+        Ok(status)
+    }
+
+    /// Stop any current child and start a fresh one. This doubles as "start"
+    /// when the server is currently stopped.
+    pub async fn restart(&self) -> Result<ServerStatus> {
+        let mut guard = self.server.lock().await;
+        if let Some(mut server) = guard.take() {
+            let _ = server.child.start_kill();
+            let _ = server.child.wait().await;
+        }
+
+        let server = Server::start(&self.paths).await?;
+        let status = ServerStatus {
+            running: true,
+            pid: server.child.id(),
+            port: Some(server.port),
+            healthy: Some(true),
+            gpu: gpu_present(),
+        };
+        *guard = Some(server);
+        Ok(status)
+    }
+
+    /// Stop the child to release RAM/VRAM. The next embedding starts a new one.
+    pub async fn stop(&self) -> bool {
+        let mut guard = self.server.lock().await;
+        let Some(mut server) = guard.take() else {
+            return false;
+        };
+        let _ = server.child.start_kill();
+        let _ = server.child.wait().await;
+        true
     }
 }
 
