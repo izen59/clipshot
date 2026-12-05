@@ -268,8 +268,9 @@ Headless sessions may have no audio device, so the sound call fails soft.
 ## Screenshot tool vs clipboard manager
 
 - Screenshot modes: save the original PNG to `$XDG_PICTURES_DIR/clipshot` (`0600`) and copy
-  `image/png` through `St.Clipboard.set_content`; then request the sound/preview feedback.
-  Full-screen capture remains D-Bus-only with no menu entry or hotkey.
+  `image/png` through `St.Clipboard.set_content`; then request the sound/preview feedback. No
+  database, OCR or embedding happens here. Full-screen capture remains D-Bus-only with no menu
+  entry or hotkey.
 - `SetClipboardImage` must not suppress `owner-changed`; the manager needs the notification.
   `_ignoreUntil` stays for `SetClipboardText`/`Paste` only.
 - Clipboard manager: pull formats/data, ingest text or a supported raster image

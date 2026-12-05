@@ -251,9 +251,12 @@ accuracy is the priority. If a 13 px paragraph drops letters, check `REC_MAX_WID
 systemctl --user restart clipshot
 ```
 
-Expected: `llama-server` found, embedder found. Then confirm the GPU path:
+Expected: `llama-server` found, embedder found. Start the embedding child with a search, then
+confirm the GPU path:
 
 ```bash
+busctl --user call org.clipshot.App /org/clipshot/App org.clipshot.App Search su "test" 1
+sleep 2
 ~/.local/share/clipshot/bin/llama-server --list-devices | grep Vulkan
 journalctl --user -u clipshot -n 20 | grep 'embedding server'
 ps -C llama-server -o args= | grep -- '-ngl all'
@@ -263,8 +266,10 @@ On a GPU machine the journal says `embedding server on GPU (Vulkan)`, the device
 a `Vulkan0` entry and the server has `-ngl all`. On a machine with no `/dev/dri/renderD*` the
 journal says `CPU` and the server has `-ngl 0`.
 
-The first server start also logs `disabled the unused audio encoder in the mmproj`; afterwards
-the projector hash is `6fa5d091…` and `./scripts/fetch-models.sh --embed` still reports `ok`.
+The first server start after a fresh model download also logs
+`disabled the unused audio encoder in the mmproj`; afterwards the projector hash is
+`6fa5d091…`, subsequent starts do not log the patch again, and
+`./scripts/fetch-models.sh --embed` still reports `ok`.
 The audio tensors remain in the file but are not loaded.
 
 Copy the string
