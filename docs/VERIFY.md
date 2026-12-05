@@ -176,7 +176,8 @@ Extension menu/shortcut checks:
 
 ```bash
 gsettings get org.gnome.shell.keybindings screenshot
-# expected: @as [] (GNOME's Shift+Print cleared for clipshot)
+gsettings get org.gnome.shell.keybindings screenshot-window
+# expected: @as [] for both (GNOME's Shift+Print and Alt+Print cleared for clipshot)
 ```
 
 The right-click menu should show only Screenshot region, Screenshot window, Screenshot monitor,
@@ -203,7 +204,7 @@ Capture checks:
    - no image file and no thumbnail are added.
 4. Screenshot window: focus a text window, `Shift+Print`; the saved PNG is the window, not
    the desktop; the thumbnail/preview matches.
-5. Screenshot monitor: `Ctrl+Print`; the saved PNG matches the current monitor.
+5. Screenshot monitor: `Alt+Print`; the saved PNG matches the current monitor.
 6. History: `Super+Shift+V` opens the manager.
 7. Disable the extension, restart the app, try region capture.
 

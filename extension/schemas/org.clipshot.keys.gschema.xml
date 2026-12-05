@@ -14,7 +14,7 @@
       <summary>Capture the active window</summary>
     </key>
     <key name="capture-monitor-hotkey" type="as">
-      <default>['&lt;Ctrl&gt;Print']</default>
+      <default>['&lt;Alt&gt;Print']</default>
       <summary>Capture the active monitor</summary>
     </key>
     <key name="ocr-region-hotkey" type="as">
