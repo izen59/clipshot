@@ -179,10 +179,11 @@ described in ADR-004. Do not paper over it with delays.
    Text shows only text rows.
 4. Press Down/Up; Enter pastes the selected text. On an image, Enter opens the preview page. A
    plain click does the same as Enter.
-5. Hold Ctrl and click several rows: each row toggles and a selection bar appears with
-   `N selected`, Copy, Pin/Unpin and Forget. Hold Shift and click another row: the range from
-   the anchor is selected. Ctrl+A selects every visible row. Click empty space or press Escape
-   to clear the multi-selection before Escape closes the window.
+5. With at least 20 rows, scroll to older items, Ctrl+click one, then Shift+click a nearby
+   row: the list must stay where it is and the range must extend from the Ctrl-clicked row, not
+   from row 1. Hold Ctrl and click several rows: each row toggles and a selection bar appears
+   with `N selected`, Copy, Pin/Unpin and Forget. Ctrl+A selects every visible row. Click empty
+   space or press Escape to clear the multi-selection before Escape closes the window.
 6. With two or more rows selected, press Delete. All selected rows disappear, their
    manager-owned image copies are removed (Pictures files stay), the selection bar hides, and a
    toast reports the count. Repeat with the bar's Forget button and with the right-click/⋮

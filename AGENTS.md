@@ -137,6 +137,7 @@ required for the real session to load changed extension code.
 | H2 | private-filter Settings, excluded-app editor, OCR row/More Info visibility | 1.7.1; core tests, clippy and nested settings/OCR probes pass |
 | H3 | OCR completion confirmation sound | 1.7.2; core tests, clippy and GUI build pass; real-session sound check pending |
 | H4 | all capture modes and the manager keep open panel menus | 1.7.4; nested selector, monitor, menu-state, captured-text and manager-focus probes pass |
+| H5 | stable Ctrl/Shift selection for older manager rows | 1.7.5; nested ctrl-click and shift-range probes pass |
 | v1 | multi-select/batch actions, panel lifecycle, settings/maintenance, sweep | code complete; four-app paste matrix pending |
 
 Current functionality also includes standalone manager copies of images, screenshot sound +
@@ -288,8 +289,11 @@ The extension adds the panel button and its hotkeys only while `org.clipshot.App
   Wayland WM class.
 - `GtkListBox` with `activate-on-single-click` enabled activates on Ctrl/Shift+click and skips
   its multiple-selection path. The manager's capture-phase click controller flips the property
-  per press; do not remove it. Batch Forget must use `Db::forget_many` in one transaction, never
-  a loop of single deletes, and batch Copy must include text rows only (never image OCR).
+  per press; do not remove it. Never call `list.grab_focus()` in that press handler: it scrolls
+  the list back to row 1 before GTK processes the click. GTK also does not update its internal
+  Shift anchor on Ctrl+click, so the app tracks `selection_anchor` (item id) and applies
+  Shift ranges itself. Batch Forget must use `Db::forget_many` in one transaction, never a loop
+  of single deletes, and batch Copy must include text rows only (never image OCR).
 - Settings maintenance must stay off the GTK thread: use `spawn_blocking` for SQLite checks and
   VACUUM, and the Tokio runtime for reindex/server actions. Reindex targets rows without a valid
   vector (missing or wrong length), embeds the managed image first and falls back to OCR text,

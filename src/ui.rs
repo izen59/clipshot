@@ -293,6 +293,8 @@ struct Ui {
     paused: Cell<bool>,
     search_pending: Cell<bool>,
     suppress_activation: Cell<bool>,
+    selection_anchor: Cell<Option<i64>>,
+    pending_click: Cell<Option<PendingClick>>,
     settings_page: RefCell<Option<adw::NavigationPage>>,
     settings: RefCell<Option<SettingsWidgets>>,
     reindex_active: Cell<bool>,
@@ -313,6 +315,13 @@ struct EmbeddingBadge {
     container: gtk::Box,
     spinner: gtk::Spinner,
     label: gtk::Label,
+}
+
+#[derive(Clone, Copy)]
+struct PendingClick {
+    item_id: i64,
+    ctrl: bool,
+    shift: bool,
 }
 
 /// Decoded thumbnail textures keyed by item id. The fingerprint detects a
@@ -586,6 +595,8 @@ pub fn build(
         paused: Cell::new(handle.paused()),
         search_pending: Cell::new(false),
         suppress_activation: Cell::new(false),
+        selection_anchor: Cell::new(None),
+        pending_click: Cell::new(None),
         settings_page: RefCell::new(None),
         settings: RefCell::new(None),
         reindex_active: Cell::new(false),
@@ -765,26 +776,63 @@ impl Ui {
         }
 
         {
-            let weak = Rc::downgrade(self);
+            let weak_press = Rc::downgrade(self);
+            let weak_release = Rc::downgrade(self);
             let gesture = gtk::GestureClick::new();
             gesture.set_button(1);
             gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
             gesture.connect_pressed(move |gesture, _n_press, _x, y| {
-                let Some(ui) = weak.upgrade() else {
+                let Some(ui) = weak_press.upgrade() else {
                     return;
                 };
                 let state = gesture.current_event_state();
-                let extend = state.intersects(
-                    gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK,
-                );
+                let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+                let extend = ctrl || shift;
                 // GTK only applies Ctrl/Shift selection when single-click
                 // activation is off; it also activates on Ctrl+click otherwise.
                 ui.list.set_activate_on_single_click(!extend);
                 ui.suppress_activation.set(extend);
-                if extend {
-                    ui.list.grab_focus();
-                } else if ui.list.row_at_y(y as i32).is_none() {
+                ui.pending_click
+                    .set(ui.clicked_item_id(y).map(|item_id| PendingClick {
+                        item_id,
+                        ctrl,
+                        shift,
+                    }));
+                if !extend && ui.list.row_at_y(y as i32).is_none() {
                     ui.list.unselect_all();
+                }
+            });
+            gesture.connect_released(move |_gesture, _n_press, _x, _y| {
+                let Some(ui) = weak_release.upgrade() else {
+                    return;
+                };
+                let Some(click) = ui.pending_click.take() else {
+                    ui.suppress_activation.set(false);
+                    return;
+                };
+                // GTK's internal Shift anchor is not updated by Ctrl+click.
+                // Track our own anchor so Shift extends from the row the user
+                // last clicked instead of row 1.
+                if click.shift {
+                    let anchor = ui.selection_anchor.get();
+                    let weak = Rc::downgrade(&ui);
+                    glib::idle_add_local_once(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.apply_shift_selection(anchor, click.item_id);
+                            ui.suppress_activation.set(false);
+                        }
+                    });
+                } else {
+                    ui.selection_anchor.set(Some(click.item_id));
+                    if click.ctrl {
+                        let weak = Rc::downgrade(&ui);
+                        glib::idle_add_local_once(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.suppress_activation.set(false);
+                            }
+                        });
+                    }
                 }
             });
             self.list.add_controller(gesture);
@@ -1166,6 +1214,7 @@ impl Ui {
         if found.is_empty() {
             *self.items.borrow_mut() = Vec::new();
             self.thumbnails.borrow_mut().clear();
+            self.selection_anchor.set(None);
             self.update_count(0);
             self.show_empty_state();
             self.update_selection_actions();
@@ -1208,6 +1257,20 @@ impl Ui {
                 self.list.select_row(Some(row));
             }
         }
+
+        let first_selected_id = first_target
+            .as_ref()
+            .and_then(|row| self.item_id_for_row(row));
+        let anchor = if select_first {
+            self.items.borrow().first().map(|item| item.id)
+        } else {
+            self.selection_anchor
+                .get()
+                .filter(|id| live.contains(id))
+                .or(first_selected_id)
+                .or_else(|| self.items.borrow().first().map(|item| item.id))
+        };
+        self.selection_anchor.set(anchor);
 
         if let Some(row) = first_target {
             self.scroll_to_row(&row);
@@ -1711,9 +1774,44 @@ impl Ui {
         }
     }
 
+    fn clicked_item_id(&self, y: f64) -> Option<i64> {
+        let row = self.list.row_at_y(y as i32)?;
+        self.item_id_for_row(&row)
+    }
+
+    fn item_id_for_row(&self, row: &gtk::ListBoxRow) -> Option<i64> {
+        let index = row.index();
+        if index < 0 {
+            return None;
+        }
+        self.items.borrow().get(index as usize).map(|item| item.id)
+    }
+
+    fn apply_shift_selection(&self, anchor_id: Option<i64>, clicked_id: i64) {
+        let items = self.items.borrow();
+        let Some(clicked_index) = items.iter().position(|item| item.id == clicked_id) else {
+            return;
+        };
+        let anchor_index = anchor_id.and_then(|id| items.iter().position(|item| item.id == id));
+        let (first, last) = selection_range(anchor_index, clicked_index);
+        drop(items);
+
+        self.list.unselect_all();
+        for index in first..=last {
+            if let Some(row) = self.list.row_at_index(index as i32) {
+                self.list.select_row(Some(&row));
+            }
+        }
+
+        if anchor_index.is_none() {
+            self.selection_anchor.set(Some(clicked_id));
+        }
+    }
+
     fn select_only_row(&self, row: &gtk::ListBoxRow) {
         self.list.unselect_all();
         self.list.select_row(Some(row));
+        self.selection_anchor.set(self.item_id_for_row(row));
     }
 
     fn select_all_items(&self) {
@@ -1724,6 +1822,7 @@ impl Ui {
         self.list.select_row(Some(&first));
         self.list.select_all();
         self.list.grab_focus();
+        self.selection_anchor.set(self.item_id_for_row(&first));
     }
 
     fn unselect_all_items(&self) {
@@ -4432,6 +4531,13 @@ fn type_icon(name: &str) -> gtk::Box {
     wrapper
 }
 
+fn selection_range(anchor: Option<usize>, clicked: usize) -> (usize, usize) {
+    match anchor {
+        Some(anchor) => (anchor.min(clicked), anchor.max(clicked)),
+        None => (clicked, clicked),
+    }
+}
+
 fn preview_text(text: &str, max_lines: usize, max_chars: usize) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -4582,7 +4688,19 @@ fn install_css() {
 
 #[cfg(test)]
 mod tests {
-    use super::preview_text;
+    use super::{preview_text, selection_range};
+
+    #[test]
+    fn selection_range_extends_from_the_anchor() {
+        assert_eq!(selection_range(Some(5), 2), (2, 5));
+        assert_eq!(selection_range(Some(2), 5), (2, 5));
+        assert_eq!(selection_range(Some(4), 4), (4, 4));
+    }
+
+    #[test]
+    fn selection_range_without_anchor_selects_only_the_clicked_row() {
+        assert_eq!(selection_range(None, 7), (7, 7));
+    }
 
     #[test]
     fn preview_text_caps_explicit_lines() {

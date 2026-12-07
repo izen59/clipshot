@@ -224,8 +224,9 @@ second navigation page, so there is no second window and no dialog stacking.
   a type icon; image rows show a 104×68 thumbnail and a truncated OCR preview (five lines maximum,
   or `[image]` when no text was recognized). More Info shows the full OCR text for images. The
   outward `Search` method still returns `[image]`, never OCR text. Described images add a
-  `Described` check badge. Ctrl+click toggles rows, Shift+click selects a range, and Ctrl+A selects
-  all visible rows. A selection bar appears for two or more selected rows.
+  `Described` check badge. Ctrl+click toggles rows and updates the app's selection anchor;
+  Shift+click extends the range from that anchor, not from row 1. Ctrl+A selects all visible
+  rows. A selection bar appears for two or more selected rows.
 - Filters map to `Db::recent_filtered` / `Db::search_fts_filtered` (`kind = text|image`,
   `pinned = 1`). The same predicate is passed into `search::hybrid_filtered` and applied again
   before rendering.
